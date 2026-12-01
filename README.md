@@ -97,3 +97,11 @@ Status after this round; full evidence is in `build-notes.md` section 8:
 
 See `build-notes.md` for the real state of every file. A file marked STUB
 has no real runnable code, even though the text inside the file is real.
+
+## Contributing
+
+Sen Desktop is MIT-licensed open source and welcomes community
+contributions. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to fork,
+open a pull request, and sign off your commits (DCO, no CLA), and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for the standards we hold each
+other to.
