@@ -31,9 +31,12 @@ Examples of unacceptable behavior:
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the project maintainers through the team's coordination
-channel. All complaints will be reviewed and investigated, and will result
-in a response appropriate to the circumstances. Maintainers who do not
-follow or enforce this Code of Conduct in good faith may face temporary or
-permanent repercussions as determined by the other maintainers.
+Instances of abusive, harassing, or otherwise unacceptable behavior may
+be reported to the project maintainers privately via a GitHub Security
+Advisory on this repository (Security tab → "Report a vulnerability" —
+the report goes only to the maintainers), or by emailing the maintainers
+(see the repository profile for contact). All complaints will be reviewed
+and investigated, and will result in a response appropriate to the
+circumstances. Maintainers who do not follow or enforce this Code of
+Conduct in good faith may face temporary or permanent repercussions as
+determined by the other maintainers.
