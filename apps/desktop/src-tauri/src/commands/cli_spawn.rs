@@ -1102,8 +1102,8 @@ impl CliBridge {
                 BridgeError::new(
                     ERR_CLI_SESSION_DELETE_FAILED,
                     &format!(
-                        "Failed to run zen sessions delete for {}: {}",
-                        self.session_id, e
+                        "Failed to run zen sessions delete: {}",
+                        e
                     ),
                 )
             })?;
@@ -1120,8 +1120,8 @@ impl CliBridge {
                     return Err(BridgeError::new(
                         ERR_CLI_SESSION_DELETE_FAILED,
                         &format!(
-                            "zen sessions delete for {} exited with {}",
-                            self.session_id, code
+                            "zen sessions delete exited with {}",
+                            code
                         ),
                     ));
                 }
@@ -1132,8 +1132,8 @@ impl CliBridge {
                         return Err(BridgeError::new(
                             ERR_CLI_SESSION_DELETE_FAILED,
                             &format!(
-                                "zen sessions delete for {} timed out after {:?}",
-                                self.session_id, self.delete_timeout
+                                "zen sessions delete timed out after {:?}",
+                                self.delete_timeout
                             ),
                         ));
                     }
@@ -1143,8 +1143,8 @@ impl CliBridge {
                     return Err(BridgeError::new(
                         ERR_CLI_SESSION_DELETE_FAILED,
                         &format!(
-                            "Failed to wait for zen sessions delete for {}: {}",
-                            self.session_id, e
+                            "Failed to wait for zen sessions delete: {}",
+                            e
                         ),
                     ));
                 }
@@ -1242,6 +1242,7 @@ mod tests {
         let err = bridge.delete_cli_session().unwrap_err();
         assert_eq!(err.code, ERR_CLI_SESSION_DELETE_FAILED);
         assert!(err.message.contains("3"), "message: {}", err.message);
+        assert!(!err.message.contains(DELETE_SESSION_ID));
         assert!(std::fs::read_to_string(&marker)
             .unwrap()
             .contains("sessions delete"));
@@ -1259,6 +1260,7 @@ mod tests {
         );
         let err = bridge.delete_cli_session().unwrap_err();
         assert_eq!(err.code, ERR_CLI_SESSION_DELETE_FAILED);
+        assert!(!err.message.contains(DELETE_SESSION_ID));
     }
 
     #[test]
@@ -1275,6 +1277,7 @@ mod tests {
             "message: {}",
             err.message
         );
+        assert!(!err.message.contains(DELETE_SESSION_ID));
     }
 
     /// Run a turn against a fake binary and return (result, events).
