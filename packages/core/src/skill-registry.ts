@@ -98,6 +98,56 @@ function parseListValue(value: string): string[] {
     .filter((item) => item !== "");
 }
 
+function isSpace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\r" || ch === "\f" || ch === "\v";
+}
+
+/**
+ * Match a frontmatter list item line ("- item", indented or not) and
+ * return the item text, or null. Written as a linear scan instead of
+ * /^\s*-\s+(.*)$/: the adjacent \s* and \s+ make that regex
+ * polynomial on long space runs (CodeQL js/polynomial-redos, #137).
+ */
+function matchListItem(line: string): string | null {
+  let i = 0;
+  while (i < line.length && isSpace(line[i] as string)) i++;
+  if (line[i] !== "-") return null;
+  i++;
+  if (i >= line.length || !isSpace(line[i] as string)) return null;
+  while (i < line.length && isSpace(line[i] as string)) i++;
+  return line.slice(i);
+}
+
+/**
+ * Match a frontmatter "key: value" line and return key and value, or
+ * null. Linear scan instead of /^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/,
+ * whose key run plus \s* backtracks polynomially on a long key-like
+ * line with no colon (CodeQL js/polynomial-redos, #137).
+ */
+function matchKeyValue(line: string): { key: string; value: string } | null {
+  let i = 0;
+  while (i < line.length && isSpace(line[i] as string)) i++;
+  const start = i;
+  while (i < line.length) {
+    const ch = line[i] as string;
+    const keyChar =
+      (ch >= "A" && ch <= "Z") ||
+      (ch >= "a" && ch <= "z") ||
+      (ch >= "0" && ch <= "9") ||
+      ch === "_" ||
+      ch === "-";
+    if (!keyChar) break;
+    i++;
+  }
+  if (i === start) return null;
+  const key = line.slice(start, i);
+  while (i < line.length && isSpace(line[i] as string)) i++;
+  if (line[i] !== ":") return null;
+  i++;
+  while (i < line.length && isSpace(line[i] as string)) i++;
+  return { key, value: line.slice(i) };
+}
+
 /**
  * Parse one SKILL.md file's text. The file name (its directory
  * name) is the fallback name when frontmatter has no name, so a
@@ -129,18 +179,18 @@ export function parseSkillFile(
     };
     for (const rawLine of frontmatter) {
       const line = rawLine;
-      const listMatch = line.match(/^\s*-\s+(.*)$/);
-      if (listMatch && currentKey) {
-        listItems.push(unquote(listMatch[1] as string).trim());
+      const listItem = matchListItem(line);
+      if (listItem !== null && currentKey) {
+        listItems.push(unquote(listItem).trim());
         continue;
       }
-      const keyMatch = line.match(/^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
-      if (!keyMatch) {
+      const keyValue = matchKeyValue(line);
+      if (!keyValue) {
         continue;
       }
       flushList();
-      const key = (keyMatch[1] as string).toLowerCase();
-      const value = keyMatch[2] as string;
+      const key = keyValue.key.toLowerCase();
+      const value = keyValue.value;
       currentKey = null;
       if (key === "name") {
         if (value.trim()) {

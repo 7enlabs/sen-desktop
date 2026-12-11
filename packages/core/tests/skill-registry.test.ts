@@ -183,6 +183,27 @@ test("match: the shipped skill matches a Vietnamese request", () => {
   assert.equal(registry.matchSkill("mở nhạc lên")?.name, undefined);
 });
 
+
+test("parse: long adversarial frontmatter lines stay linear (#137 ReDoS)", () => {
+  // The old list/key regexes backtracked polynomially on lines like
+  // these; the linear parsers must return promptly with the same
+  // parse result as a short line would give.
+  const longKeyNoColon = "a".repeat(100_000) + "!";
+  const longSpacesDash = " ".repeat(50_000) + "-" + " ".repeat(50_000) + "x";
+  const longKeyValue = "description: " + "b".repeat(100_000);
+  const started = Date.now();
+  const { skill, errors } = parseSkillFile(
+    `---\nname: slow\n${longKeyNoColon}\n${longSpacesDash}\n${longKeyValue}\ntriggers:\n  - ok\n---\nBody.\n`,
+    "slow",
+  );
+  const elapsedMs = Date.now() - started;
+  assert.equal(skill.name, "slow");
+  assert.equal(skill.description, "b".repeat(100_000));
+  assert.deepEqual(skill.triggers, ["ok"]);
+  assert.deepEqual(errors, []);
+  assert.ok(elapsedMs < 1000, `parse took ${elapsedMs}ms, expected linear time`);
+});
+
 test("body: ${ZEN_SKILL_DIR} is replaced with the skill directory", () => {
   const root = tempRoot();
   try {
