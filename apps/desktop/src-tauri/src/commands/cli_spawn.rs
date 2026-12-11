@@ -1101,10 +1101,7 @@ impl CliBridge {
             .map_err(|e| {
                 BridgeError::new(
                     ERR_CLI_SESSION_DELETE_FAILED,
-                    &format!(
-                        "Failed to run zen sessions delete: {}",
-                        e
-                    ),
+                    &format!("Failed to run zen sessions delete: {}", e),
                 )
             })?;
         let deadline = std::time::Instant::now() + self.delete_timeout;
@@ -1119,10 +1116,7 @@ impl CliBridge {
                         .map_or("signal".to_string(), |c| c.to_string());
                     return Err(BridgeError::new(
                         ERR_CLI_SESSION_DELETE_FAILED,
-                        &format!(
-                            "zen sessions delete exited with {}",
-                            code
-                        ),
+                        &format!("zen sessions delete exited with {}", code),
                     ));
                 }
                 Ok(None) => {
@@ -1142,10 +1136,7 @@ impl CliBridge {
                 Err(e) => {
                     return Err(BridgeError::new(
                         ERR_CLI_SESSION_DELETE_FAILED,
-                        &format!(
-                            "Failed to wait for zen sessions delete: {}",
-                            e
-                        ),
+                        &format!("Failed to wait for zen sessions delete: {}", e),
                     ));
                 }
             }
