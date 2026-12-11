@@ -75,7 +75,21 @@ test("ui: hostile email and calendar text is escaped, never raw markup", () => {
   assert.doesNotMatch(html, /<img /);
   // "onerror=" only survives inside escaped text (&lt;...&gt;), never
   // as a real attribute: the "<" that would open the tag is escaped.
-  assert.doesNotMatch(html, /<[^>]*onerror=/);
+  // Scan real tags linearly instead of one tag-shaped regex, which
+  // CodeQL flags as a bad HTML filter (js/bad-tag-filter, #137):
+  // a single regex misses forms like "onerror =" with spaces.
+  const tags: string[] = [];
+  for (let i = 0; i < html.length; i++) {
+    if (html[i] !== "<") continue;
+    const end = html.indexOf(">", i);
+    if (end === -1) break;
+    tags.push(html.slice(i, end + 1));
+    i = end;
+  }
+  assert.ok(tags.length > 0, "expected the brief html to contain real tags");
+  for (const tag of tags) {
+    assert.doesNotMatch(tag, /\bonerror\s*=/i, `real tag carries onerror: ${tag}`);
+  }
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.match(html, /evil@example\.com&quot;&gt;&lt;b&gt;/);
