@@ -1,17 +1,29 @@
-# Sen Desktop - scaffold B-2
+# Sen Desktop
 
-Status: LIVE SESSION ROUND (tin 4528/4542). This local bundle is the
-live-session working copy on top of merged PR #6 (9ed6981, 06:06 04/11):
-Pi SDK removed from the app in PR #33; the model runs in the backend
-through the CLI core + stream-json bridge; Tauri command handlers are real (commands/registry.rs plus
-the Builder in main.rs); the frontend bridge calls the real
-@tauri-apps/api invoke; the live session channel is wired
-(packages/core model-channel + live-session, free route, explicit
-model only, key only from MODEL_API_KEY at runtime; live attach real
-via apps/desktop ipc/live-client.ts; stream events flow through the
-stream-json bridge); tool execution is still refused; the frontend bundler
-is still missing, so the full app is not built; cargo check evidence for
-the new branch comes from the Leader VM, as in the lockfile round.
+Status (2026-12-16): main `2a99630` (2026-12-15). Tag `v0.1.0` (2026-11-22) has
+4 release assets (AppImage, deb, exe, msi). 21 commits / 29 files on main since
+v0.1.0, including startup fixes after the tag (#123, #124) and two security PRs
+(#138, #140).
+
+What is in the tree: Tauri 2.13.0 app (`productName` Sen Desktop, identifier
+`dev.7enlab.sen-desktop`, window 1200x800), Vite 8.4.2 frontend bundler with
+real `npm run build`, real `@tauri-apps/api` invoke bridge, Rust command
+handlers in `apps/desktop/src-tauri/src/commands/`, live session over the zen
+CLI stream-json bridge (key only from the `ZEN_API_KEY` environment variable,
+never stored or logged), model router (BYOK + free/local routes; no paid
+route), 3-tier tool approval gate + append-only activity log (default-deny),
+desktop chat + Telegram bridge + file memory, morning brief, MCP client and
+SKILL.md registry. Pi SDK is not in the webview: PR #33 moved it to the
+backend CLI. Rust dependencies are pinned in `Cargo.lock` (4,874 lines).
+
+Known limits: tool execution itself is not wired yet - the approval gate
+decides and records permission, then the backend returns
+`TOOL_EXECUTION_NOT_WIRED` (docs/approval-gate.md). Release v0.1.0 predates
+#123 (missing capability ACL for event listen/unlisten) and #124 (sessionId
+wire keys were snake_case); both are fixed on main but no v0.1.1 is cut yet.
+Name unification is still pending the 10/11 decision (all names temporary).
+
+## Decision history
 
 Basis: the approved prep file `b2-scaffold-kickoff-prep-2026-11-03.md`,
 the build gate from SD Leader in Telegram message 4064 dated 03/11/2026,
@@ -23,16 +35,18 @@ Decided parameters from message 4070, already applied to this bundle at the
 structural level:
 
 - Tauri version 2 (major version decided, same major as the Desktop line);
-  exact patch 2.12.5 + Cargo.lock (4300 lines) done in the lockfile round
+  exact patch 2.13.0 + Cargo.lock (4,874 lines) done in the lockfile round
   and merged with PR #2.
 - Identifier: dev.7enlab.sen-desktop (temporary, changeable before release).
-- Minimum permissions: core Tauri only, no plugin added yet.
+- Minimum permissions: Tauri core only; `capabilities/default.json` allows
+  `core:event:allow-listen` and `allow-unlisten` for the main window, no
+  emit, no plugin added yet.
 - Desktop shell: main window 1200x800, title Sen Desktop,
   no feature UI, no fake content.
 - Default model: NONE; packages/providers is only a channel-declaration
   shell, no model attached, no key, no network call. Live sessions name
-  their model explicitly at call time (free route, tin 4528/4542);
-  no default model id is stored anywhere in this bundle.
+  their model explicitly at call time; no default model id is stored
+  anywhere in this bundle.
 
 Repo frame: pnpm workspace, ESM-only. `apps/desktop` holds no shared
 business logic.

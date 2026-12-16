@@ -6,7 +6,7 @@ Tauri desktop app shell for Sen Desktop.
 
 - Hosts the main window (1200x800) and the UI shell entry point
   (`src/app/main.ts`, `index.html` at the Vite root).
-- Frontend bundler: Vite 7 (`vite.config.ts`, dev server port 1420).
+- Frontend bundler: Vite 8.4.2 (`vite.config.ts`, dev server port 1420).
   Production output is `dist/`, pointed at by `frontendDist` in
   `src-tauri/tauri.conf.json` (`../dist`); `devUrl` is
   `http://localhost:1420`, `beforeDevCommand` is `pnpm dev` and
@@ -25,20 +25,22 @@ Tauri desktop app shell for Sen Desktop.
 ## Status
 
 PARTIAL. The UI shell is not filled in, but the frontend bundler is
-Vite 7 (bundler round, tin 9313) and `npm run build` produces `dist/`
-from the real entry. The Tauri Builder is wired and the real invoke
-call is implemented (bridge round), and the live session attach is
-implemented (live round, src/ipc/live-client.ts): a core-built handle
-binds through the bridge, stream events flow through the handle
-subscribe, and close unsubscribes then aborts. Tauri version 2 is
-decided per Telegram message 4070; the remaining stub status is about
-missing UI, not about an undecided version or bundler. Tool execution
-is still refused. Not yet proven in a real webview: no Rust toolchain
-on this box, so `tauri dev` / `tauri build` is not run here.
+Vite 8.4.2 (`npm run build` produces `dist/` from the real entry). The
+Tauri Builder is wired, the real invoke call is implemented (bridge
+round), and the live session attach is implemented (live round,
+src/ipc/live-client.ts): a core-built handle binds through the bridge,
+stream events flow through the handle subscribe, and close unsubscribes
+then aborts. Tauri is pinned 2.13.0 (`tauri = "=2.13.0"` in Cargo.toml;
+version 2 decided per Telegram message 4070); the remaining stub status
+is about missing UI, not about an undecided version or bundler. The tool
+permission gate is implemented (docs/approval-gate.md), but real tool
+execution is not wired: the backend returns `TOOL_EXECUTION_NOT_WIRED`.
+Not yet proven in a real webview: no Rust toolchain on this box, so
+`tauri dev` / `tauri build` is not run here.
 
 ## Names: temporary until the 10/11 decision
 
-- Window title: Pi Desktop (temporary).
+- Window title: Sen Desktop (temporary).
 - productName: Sen Desktop (temporary pre-release name).
 - Identifier: dev.7enlab.sen-desktop (temporary, changeable before
   release).
