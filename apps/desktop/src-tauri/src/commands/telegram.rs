@@ -234,16 +234,21 @@ impl From<TelegramUpdate> for TelegramUpdateEvent {
 #[serde(rename_all = "camelCase")]
 pub struct TelegramPollResult {
     pub updates: Vec<TelegramUpdateEvent>,
+    pub next_offset: i64,
+    pub ack_offsets: Vec<i64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramAckResult {
+    pub acknowledged: bool,
 }
 
 /// sen_telegram_poll_once: one getUpdates round (long-poll, up to
 /// 30s), returning the new allowed text updates. The offset is kept
-/// in the managed poller, so the caller just calls again. An error
-/// leaves the offset untouched: the next round re-fetches the same
-/// updates instead of losing them. The round checks the poller out
-/// of the state and never holds the state lock while polling (Rust
-/// P1-3), so send and status stay usable during a round; rounds are
-/// serialized with each other by the poll lock instead.
+/// in the managed poller. The offset stays pending until
+/// sen_telegram_ack confirms frontend delivery. Poll and ack serialize
+/// on a dedicated lock; neither holds the state lock during network I/O.
 #[tauri::command]
 pub fn sen_telegram_poll_once(
     state: State<'_, TelegramState>,
@@ -256,12 +261,35 @@ pub fn sen_telegram_poll_once(
     // whole round — it is dropped only when the function returns.
     let _poll_guard = state.inner().poll_lock.lock().map_err(|e| e.to_string())?;
     let mut poller = take_poller(state.inner())?;
-    let mut updates = Vec::new();
-    let result = poller.poll_once(&mut |update| updates.push(TelegramUpdateEvent::from(update)));
+    let batch = poller.poll_once();
     // The poller always goes back, even when the round failed.
     return_poller(state.inner(), poller);
+    let batch = batch?;
+    Ok(TelegramPollResult {
+        updates: batch
+            .updates
+            .into_iter()
+            .map(TelegramUpdateEvent::from)
+            .collect(),
+        next_offset: batch.next_offset,
+        ack_offsets: batch.ack_offsets,
+    })
+}
+
+/// Commit a poll batch only after the frontend has routed every update.
+#[tauri::command]
+pub fn sen_telegram_ack(
+    state: State<'_, TelegramState>,
+    next_offset: i64,
+    contract: ContractArgs,
+) -> Result<TelegramAckResult, String> {
+    validate_contract(&contract.to_registry()).map_err(|e| e.to_wire())?;
+    let _poll_guard = state.inner().poll_lock.lock().map_err(|e| e.to_string())?;
+    let mut poller = take_poller(state.inner())?;
+    let result = poller.acknowledge(next_offset);
+    return_poller(state.inner(), poller);
     result?;
-    Ok(TelegramPollResult { updates })
+    Ok(TelegramAckResult { acknowledged: true })
 }
 
 #[derive(Debug, Deserialize)]

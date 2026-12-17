@@ -3,10 +3,11 @@
 // drives poll rounds and sends replies through IPC.
 //
 // The poll loop is caller-driven: pollTelegramOnce does one getUpdates
-// round (long-poll, up to 30s) and returns the new text updates; the
-// loop calls it again after each round, with a 1s backoff after an
-// error. There is no background thread in the backend, so stopping is
-// just not calling again. Each update is routed into the shared chat
+// round (long-poll, up to 30s) and returns a pending batch. The caller
+// acknowledges only after routing each update; failed delivery leaves
+// the batch replayable after restart. There is no backend poll thread,
+// and failures retry after a 1s backoff. Stopping is just not calling
+// again. Each update is routed into the shared chat
 // session (chat.send with channel "telegram"), which queues it behind
 // any turn already running and sends the reply back to the same chat.
 //
@@ -32,6 +33,12 @@ export interface TelegramStatusResult {
 
 export interface TelegramPollResult {
   updates: TelegramUpdate[];
+  nextOffset: number;
+  ackOffsets: number[];
+}
+
+export interface TelegramAckResult {
+  acknowledged: boolean;
 }
 
 export interface TelegramSendResult {
@@ -67,9 +74,28 @@ function asTelegramStatusResult(value: unknown): TelegramStatusResult {
 
 function asTelegramPollResult(value: unknown): TelegramPollResult {
   const res = value as TelegramPollResult | null;
-  if (!res || !Array.isArray(res.updates) || !res.updates.every(isTelegramUpdate)) {
+  if (
+    !res ||
+    !Array.isArray(res.updates) ||
+    !res.updates.every(isTelegramUpdate) ||
+    !Number.isSafeInteger(res.nextOffset) ||
+    res.nextOffset < 0 ||
+    !Array.isArray(res.ackOffsets) ||
+    !res.ackOffsets.every((n) => Number.isSafeInteger(n) && n >= 0) ||
+    !res.ackOffsets.includes(res.nextOffset)
+  ) {
     throw new Error(
       "Backend telegram poll malformed, FAIL: " + JSON.stringify(value),
+    );
+  }
+  return res;
+}
+
+function asTelegramAckResult(value: unknown): TelegramAckResult {
+  const res = value as TelegramAckResult | null;
+  if (!res || res.acknowledged !== true) {
+    throw new Error(
+      "Backend telegram ack malformed, FAIL: " + JSON.stringify(value),
     );
   }
   return res;
@@ -95,14 +121,27 @@ export async function getTelegramStatus(
   return asTelegramStatusResult(raw);
 }
 
-/// One getUpdates round (long-poll, up to 30s). Returns the new
-/// allowed text updates; the offset is kept in the backend, so the
-/// caller just calls again. An error leaves the offset untouched.
+/// One getUpdates round (long-poll, up to 30s). Returns a pending
+/// batch; a separate ack commits the offset after routing succeeds.
 export async function pollTelegramOnce(
   contract: ActionContract,
 ): Promise<TelegramPollResult> {
   const raw = await invoke("sen_telegram_poll_once", { contract });
   return asTelegramPollResult(raw);
+}
+
+/// Acknowledge a poll batch after the chat consumer has handled every
+/// update. A failed send keeps the offset uncommitted for replay.
+export async function acknowledgeTelegramBatch(
+  contract: ActionContract,
+  nextOffset: number,
+  pendingOffsets: number[],
+): Promise<TelegramAckResult> {
+  if (!pendingOffsets.includes(nextOffset)) {
+    throw new Error("Telegram ack offset is not a pending delivery boundary");
+  }
+  const raw = await invoke("sen_telegram_ack", { contract, nextOffset });
+  return asTelegramAckResult(raw);
 }
 
 /// Send one reply to a Telegram chat. Long text is split into
@@ -123,6 +162,9 @@ export interface TelegramLoopOptions {
   /// One poll round. Defaults to the real pollTelegramOnce; tests
   /// inject a fake.
   pollOnce?: (contract: ActionContract) => Promise<TelegramPollResult>;
+  /// Acknowledge delivered updates. Tests inject an in-memory ack.
+  acknowledge?: (contract: ActionContract, offset: number, boundaries: number[]) => Promise<void>;
+  onError?: (error: unknown) => void;
   /// Sleep between rounds after an error. Defaults to setTimeout.
   sleep?: (ms: number) => Promise<void>;
 }
@@ -139,6 +181,10 @@ export function startTelegramLoop(
 ): () => void {
   let stopped = false;
   const pollOnce = options.pollOnce ?? pollTelegramOnce;
+  const acknowledge = options.acknowledge ?? (async (contract, offset, boundaries) => {
+    await acknowledgeTelegramBatch(contract, offset, boundaries);
+  });
+  const onError = options.onError ?? ((error) => console.error("Sen Telegram poll failed: " + String(error)));
   const sleep =
     options.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -146,29 +192,27 @@ export function startTelegramLoop(
     while (!stopped) {
       try {
         const contract = makeContract("telegram", "telegram poll");
-        const { updates } = await pollOnce(contract);
+        const { updates, nextOffset, ackOffsets } = await pollOnce(contract);
         for (const update of updates) {
           if (stopped) {
             break;
           }
-          // chat.send never rejects in production (a failure becomes a
-          // system entry), so this await only orders the turns. The
-          // catch is belt-and-braces: one failed update must not fail
-          // the round — the backend offset already advanced past it,
-          // so a round failure here would lose the update silently.
-          try {
-            await chat.send("telegram", update.text, update.chatId);
-          } catch (error) {
-            // eslint-disable-next-line no-console
-            console.error("Sen Telegram update failed: " + String(error));
-          }
+          // A rejected chat send keeps the Telegram offset pending, so
+          // this batch will be replayed instead of silently discarded.
+          await chat.send("telegram", update.text, update.chatId);
+        }
+        if (!stopped) {
+          await acknowledge(
+            makeContract("telegram", "telegram poll acknowledgement"),
+            nextOffset,
+            ackOffsets,
+          );
         }
       } catch (error) {
         // A failed round must not kill the loop: log and retry after
-        // 1s. The backend offset is untouched on error, so the next
-        // round re-fetches the same updates instead of losing them.
-        // eslint-disable-next-line no-console
-        console.error("Sen Telegram poll failed: " + String(error));
+        // 1s. The backend offset stays pending on a failed chat send,
+        // so the next poll replays the same batch.
+        onError(error);
         await sleep(1000);
       }
     }

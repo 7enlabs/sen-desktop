@@ -122,6 +122,7 @@ pub fn run() {
             commands::memory::sen_memory_log,
             commands::telegram::sen_telegram_status,
             commands::telegram::sen_telegram_poll_once,
+            commands::telegram::sen_telegram_ack,
             commands::telegram::sen_telegram_send,
             commands::mcp::sen_mcp_delegate,
             commands::skills::sen_skills_list,

@@ -23,10 +23,9 @@
 // Allowlist: when SEN_TELEGRAM_ALLOWED_CHAT_ID is set, only that chat's
 // messages are emitted, and only that chat may receive replies
 // (Rust P1-4: send enforces the same allowlist as poll, through
-// `send_message`, so no caller can bypass it). The offset still
-// advances past other chats' updates (they are skipped, not
-// re-fetched forever): the skip happens in poll_once AFTER the offset
-// moves, never before.
+// `send_message`, so no caller can bypass it). The offset advances
+// past other chats only when their batch is acknowledged; allowed-chat
+// messages require explicit frontend acknowledgement after routing.
 use std::time::Duration;
 
 /// Long-poll wait per getUpdates round (seconds). The client read
@@ -154,6 +153,15 @@ pub struct TelegramUpdate {
 pub struct ParsedUpdates {
     pub updates: Vec<TelegramUpdate>,
     pub max_update_id: i64,
+}
+
+/// Batch returned to the frontend; `next_offset` is acknowledged only
+/// after the frontend reports that every update was handled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingTelegramBatch {
+    pub updates: Vec<TelegramUpdate>,
+    pub next_offset: i64,
+    pub ack_offsets: Vec<i64>,
 }
 
 /// Parse one getUpdates response body. `ok: false` is a real failure
@@ -509,13 +517,8 @@ impl FileOffsetStore {
 pub struct TelegramPoller<H: TelegramHttp> {
     client: TelegramClient<H>,
     offset: i64,
+    pending: Option<PendingTelegramBatch>,
     offset_store: Option<FileOffsetStore>,
-    /// Update ids already emitted in this process. A round whose
-    /// offset write failed re-fetches the same updates on retry;
-    /// the set stops them being emitted twice. Ids below the current
-    /// offset can never come back, so they are pruned on every
-    /// advance and the set stays tiny.
-    seen_update_ids: std::collections::HashSet<i64>,
 }
 
 impl<H: TelegramHttp> TelegramPoller<H> {
@@ -523,8 +526,8 @@ impl<H: TelegramHttp> TelegramPoller<H> {
         TelegramPoller {
             client,
             offset: 0,
+            pending: None,
             offset_store: None,
-            seen_update_ids: std::collections::HashSet::new(),
         }
     }
 
@@ -538,8 +541,8 @@ impl<H: TelegramHttp> TelegramPoller<H> {
         TelegramPoller {
             client,
             offset,
+            pending: None,
             offset_store: Some(store),
-            seen_update_ids: std::collections::HashSet::new(),
         }
     }
 
@@ -577,38 +580,72 @@ impl<H: TelegramHttp> TelegramPoller<H> {
         self.client.send_message(chat_id, text)
     }
 
-    /// One getUpdates round. The offset advances past the highest
-    /// update id the API returned — including photo/edit updates and
-    /// ones the allowlist skips — so no update is ever fetched again.
-    /// Only allowed text updates reach `emit`, and an update id is
-    /// never emitted twice in this process. The new offset is written
-    /// to the store before the in-memory offset moves: a failed write
-    /// fails the round and the offset stays, so the next round
-    /// re-fetches (and the dedupe set swallows the repeats).
-    /// Returns the number of updates emitted.
-    pub fn poll_once(&mut self, emit: &mut dyn FnMut(TelegramUpdate)) -> Result<usize, String> {
+    /// Fetch one batch without committing its Telegram offset. The same
+    /// batch is returned until the caller acknowledges it, so a crash
+    /// after this method returns replays messages rather than losing them.
+    pub fn poll_once(&mut self) -> Result<PendingTelegramBatch, String> {
+        if let Some(batch) = &self.pending {
+            return Ok(batch.clone());
+        }
         let parsed = self.client.get_updates(self.offset)?;
-        if parsed.max_update_id >= 0 {
-            let new_offset = self.offset.max(parsed.max_update_id + 1);
-            if new_offset != self.offset {
-                if let Some(store) = &self.offset_store {
-                    store.save(new_offset)?;
-                }
-                self.offset = new_offset;
-            }
-            self.seen_update_ids.retain(|id| *id >= self.offset);
+        let next_offset = if parsed.max_update_id >= 0 {
+            self.offset.max(parsed.max_update_id.saturating_add(1))
+        } else {
+            self.offset
+        };
+        let updates: Vec<TelegramUpdate> = parsed
+            .updates
+            .into_iter()
+            .filter(|u| self.client.is_allowed(u.chat_id))
+            .collect();
+        let mut ack_offsets: Vec<i64> = updates
+            .iter()
+            .map(|u| u.update_id.saturating_add(1))
+            .collect();
+        ack_offsets.push(next_offset);
+        ack_offsets.sort_unstable();
+        ack_offsets.dedup();
+        let batch = PendingTelegramBatch {
+            updates,
+            next_offset,
+            ack_offsets,
+        };
+        self.pending = Some(batch.clone());
+        Ok(batch)
+    }
+
+    /// Commit only after the consumer confirms handling through an
+    /// allowed update or the end of the batch. Persist first.
+    pub fn acknowledge(&mut self, next_offset: i64) -> Result<(), String> {
+        let batch = self
+            .pending
+            .as_ref()
+            .ok_or_else(|| "no Telegram batch is pending".to_string())?;
+        if !batch.ack_offsets.contains(&next_offset)
+            || next_offset < self.offset
+            || next_offset > batch.next_offset
+        {
+            return Err(format!(
+                "ack offset {next_offset} is not a pending delivery boundary ({}..={})",
+                self.offset, batch.next_offset
+            ));
         }
-        let mut emitted = 0;
-        for update in parsed.updates {
-            if !self.seen_update_ids.insert(update.update_id) {
-                continue;
-            }
-            if self.client.is_allowed(update.chat_id) {
-                emit(update);
-                emitted += 1;
-            }
+        if let Some(store) = &self.offset_store {
+            store.save(next_offset)?;
         }
-        Ok(emitted)
+        self.offset = next_offset;
+        if next_offset == batch.next_offset {
+            self.pending = None;
+        } else if let Some(pending) = &mut self.pending {
+            let first_remaining = pending
+                .updates
+                .iter()
+                .position(|u| u.update_id.saturating_add(1) > next_offset)
+                .unwrap_or(pending.updates.len());
+            pending.updates.drain(..first_remaining);
+            pending.ack_offsets.retain(|offset| *offset > next_offset);
+        }
+        Ok(())
     }
 }
 
@@ -834,43 +871,82 @@ mod tests {
     }
 
     #[test]
-    fn poll_once_advances_the_offset_and_emits_in_order() {
+    fn poll_once_returns_batch_without_advancing_until_acknowledged() {
         let http = FakeHttp::new(vec![
             updates_json(),
             r#"{"ok":true,"result":[]}"#.to_string(),
         ]);
-        let client = TelegramClient::with_http(http, "TOKEN123", Some(100));
+        let client = TelegramClient::with_http(http.clone(), "TOKEN123", Some(100));
         let mut poller = TelegramPoller::new(client);
-        let mut seen: Vec<TelegramUpdate> = Vec::new();
-        assert_eq!(poller.poll_once(&mut |u| seen.push(u)).unwrap(), 2);
+        let first = poller.poll_once().unwrap();
+        assert_eq!(first.updates.len(), 2);
+        assert_eq!(first.updates[0].text, "hello");
+        assert_eq!(first.updates[1].text, "second");
+        assert_eq!(first.next_offset, 14);
+        assert_eq!(poller.offset(), 0);
+        assert_eq!(poller.poll_once().unwrap(), first, "unacked batch replays");
+        assert_eq!(
+            http.calls().len(),
+            1,
+            "cached pending batch avoids a second fetch"
+        );
+        assert!(
+            poller.acknowledge(10).is_err(),
+            "cannot ack past unhandled update"
+        );
+        poller.acknowledge(11).unwrap();
+        assert_eq!(poller.offset(), 11);
+        let remainder = poller.poll_once().unwrap();
+        assert_eq!(remainder.updates.len(), 1);
+        assert_eq!(remainder.updates[0].text, "second");
+        poller.acknowledge(14).unwrap();
         assert_eq!(poller.offset(), 14);
-        assert_eq!(seen[0].text, "hello");
-        assert_eq!(seen[1].text, "second");
-        // Second round: empty, offset stays.
-        assert_eq!(poller.poll_once(&mut |_| {}).unwrap(), 0);
-        assert_eq!(poller.offset(), 14);
+        let empty = poller.poll_once().unwrap();
+        assert!(empty.updates.is_empty());
+        assert_eq!(empty.next_offset, 14);
+        poller.acknowledge(14).unwrap();
     }
 
     #[test]
-    fn poll_once_advances_past_skipped_chats_and_emits_only_allowed() {
+    fn poll_once_does_not_advance_when_frontend_delivery_is_not_acknowledged() {
+        let http = FakeHttp::new(vec![updates_json(), updates_json()]);
+        let client = TelegramClient::with_http(http, "TOKEN123", Some(100));
+        let store_path = std::env::temp_dir()
+            .join(format!("sen_delivery_ack_{}", std::process::id()))
+            .join("offset");
+        let mut poller =
+            TelegramPoller::with_offset_store(client, FileOffsetStore::new(store_path.clone()));
+        let first = poller.poll_once().unwrap();
+        assert_eq!(first.updates.len(), 2);
+        assert_eq!(poller.offset(), 0);
+        assert_eq!(FileOffsetStore::new(store_path.clone()).load(), 0);
+        assert_eq!(poller.poll_once().unwrap(), first);
+        poller.acknowledge(first.next_offset).unwrap();
+        assert_eq!(FileOffsetStore::new(store_path.clone()).load(), 14);
+        let _ = std::fs::remove_dir_all(store_path.parent().unwrap());
+    }
+
+    #[test]
+    fn poll_once_advances_past_skipped_chats_only_when_acked() {
         let http = FakeHttp::new(vec![updates_json()]);
         let client = TelegramClient::with_http(http, "TOKEN123", Some(999));
         let mut poller = TelegramPoller::new(client);
-        let mut seen: Vec<TelegramUpdate> = Vec::new();
-        // Both text updates are from chat 100, not the allowed 999:
-        // nothing is emitted, but the offset still moves past them.
-        assert_eq!(poller.poll_once(&mut |u| seen.push(u)).unwrap(), 0);
-        assert!(seen.is_empty());
-        assert_eq!(poller.offset(), 14, "offset must move past skipped updates");
+        let batch = poller.poll_once().unwrap();
+        assert!(batch.updates.is_empty());
+        assert_eq!(batch.next_offset, 14);
+        assert_eq!(poller.offset(), 0);
+        poller.acknowledge(batch.next_offset).unwrap();
+        assert_eq!(poller.offset(), 14);
     }
 
     #[test]
     fn poll_once_error_does_not_move_the_offset() {
-        let http = FakeHttp::with_get_error("network down");
-        let client = TelegramClient::with_http(http, "TOKEN123", None);
+        let http = FakeHttp::new(vec!["not json".to_string()]);
+        let client = TelegramClient::with_http(http, "TOKEN123", Some(100));
         let mut poller = TelegramPoller::new(client);
-        assert!(poller.poll_once(&mut |_| {}).is_err());
+        assert!(poller.poll_once().is_err());
         assert_eq!(poller.offset(), 0);
+        assert!(poller.acknowledge(0).is_err());
     }
 
     #[test]
@@ -958,10 +1034,10 @@ mod tests {
         let http = FakeHttp::new(vec![updates_json()]);
         let client = TelegramClient::with_http(http, "TOKEN123", None);
         let mut poller = TelegramPoller::new(client);
-        let mut seen: Vec<TelegramUpdate> = Vec::new();
-        // Nothing emitted, but the offset still moves past the updates.
-        assert_eq!(poller.poll_once(&mut |u| seen.push(u)).unwrap(), 0);
-        assert!(seen.is_empty());
+        let batch = poller.poll_once().unwrap();
+        assert!(batch.updates.is_empty());
+        assert_eq!(poller.offset(), 0);
+        poller.acknowledge(batch.next_offset).unwrap();
         assert_eq!(poller.offset(), 14);
     }
 
@@ -1009,11 +1085,13 @@ mod tests {
         let mut poller =
             TelegramPoller::with_offset_store(client, FileOffsetStore::new(path.clone()));
         assert_eq!(poller.offset(), 42);
-        let mut seen: Vec<TelegramUpdate> = Vec::new();
         // updates_json carries ids 10-13, all below the stored offset
         // 42: the API would never return them, but the fake does — the
-        // offset must still advance past them, never backwards.
-        assert_eq!(poller.poll_once(&mut |u| seen.push(u)).unwrap(), 2);
+        // offset must stay monotonic even before/after acknowledgement.
+        let batch = poller.poll_once().unwrap();
+        assert_eq!(batch.updates.len(), 2);
+        assert_eq!(poller.offset(), 42);
+        poller.acknowledge(batch.next_offset).unwrap();
         assert_eq!(poller.offset(), 42);
         assert_eq!(FileOffsetStore::new(path.clone()).load(), 42);
 
@@ -1026,8 +1104,11 @@ mod tests {
         let mut poller =
             TelegramPoller::with_offset_store(client, FileOffsetStore::new(path2.clone()));
         assert_eq!(poller.offset(), 0);
-        let mut seen: Vec<TelegramUpdate> = Vec::new();
-        assert_eq!(poller.poll_once(&mut |u| seen.push(u)).unwrap(), 2);
+        let batch = poller.poll_once().unwrap();
+        assert_eq!(batch.updates.len(), 2);
+        assert_eq!(poller.offset(), 0);
+        assert_eq!(FileOffsetStore::new(path2.clone()).load(), 0);
+        poller.acknowledge(batch.next_offset).unwrap();
         assert_eq!(poller.offset(), 14);
         assert_eq!(FileOffsetStore::new(path2.clone()).load(), 14);
         // A new poller on the same file resumes at 14, not 0.
@@ -1036,7 +1117,9 @@ mod tests {
         let mut resumed =
             TelegramPoller::with_offset_store(client, FileOffsetStore::new(path2.clone()));
         assert_eq!(resumed.offset(), 14);
-        assert_eq!(resumed.poll_once(&mut |_| {}).unwrap(), 0);
+        let empty = resumed.poll_once().unwrap();
+        assert_eq!(empty.updates.len(), 0);
+        resumed.acknowledge(empty.next_offset).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
     }
@@ -1067,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn poll_once_dedupes_a_duplicate_update_id_in_one_round() {
+    fn poll_once_dedupes_a_duplicate_update_id_in_one_batch() {
         let dup_json = r#"{"ok":true,"result":[
           {"update_id":10,"message":{"message_id":1,"from":{"id":7},"chat":{"id":100},"text":"hello"}},
           {"update_id":10,"message":{"message_id":1,"from":{"id":7},"chat":{"id":100},"text":"hello"}}
@@ -1075,9 +1158,22 @@ mod tests {
         let http = FakeHttp::new(vec![dup_json.to_string()]);
         let client = TelegramClient::with_http(http, "TOKEN123", Some(100));
         let mut poller = TelegramPoller::new(client);
-        let mut seen: Vec<TelegramUpdate> = Vec::new();
-        assert_eq!(poller.poll_once(&mut |u| seen.push(u)).unwrap(), 1);
-        assert_eq!(seen.len(), 1);
+        let batch = poller.poll_once().unwrap();
+        assert_eq!(batch.updates.len(), 2);
+        assert_eq!(batch.updates[0].update_id, 10);
+        assert_eq!(batch.updates[1].update_id, 10);
+        poller.acknowledge(batch.next_offset).unwrap();
+    }
+
+    #[test]
+    fn ack_offset_must_be_pending_boundary() {
+        let client =
+            TelegramClient::with_http(FakeHttp::new(vec![updates_json()]), "TOKEN123", Some(100));
+        let mut poller = TelegramPoller::new(client);
+        let batch = poller.poll_once().unwrap();
+        assert!(poller.acknowledge(9).is_err());
+        assert_eq!(poller.offset(), 0);
+        assert_eq!(poller.poll_once().unwrap(), batch);
     }
 
     #[test]
@@ -1093,10 +1189,11 @@ mod tests {
         let http = FakeHttp::new(vec![updates_json()]);
         let client = TelegramClient::with_http(http, "TOKEN123", Some(100));
         let mut poller = TelegramPoller::with_offset_store(client, FileOffsetStore::new(path));
-        let mut seen: Vec<TelegramUpdate> = Vec::new();
-        assert!(poller.poll_once(&mut |u| seen.push(u)).is_err());
-        assert!(seen.is_empty(), "nothing emitted on a failed round");
-        assert_eq!(poller.offset(), 0, "offset stays: next round re-fetches");
+        let batch = poller.poll_once().unwrap();
+        assert_eq!(batch.updates.len(), 2);
+        assert!(poller.acknowledge(batch.next_offset).is_err());
+        assert_eq!(poller.offset(), 0, "offset stays when persistence fails");
+        assert_eq!(poller.poll_once().unwrap(), batch, "batch is retried");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
