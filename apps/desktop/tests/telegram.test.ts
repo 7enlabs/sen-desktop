@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setBridgeTransport } from "../src/ipc/bridge.ts";
 import {
+  acknowledgeTelegramBatch,
   getTelegramStatus,
   pollTelegramOnce,
   sendTelegramMessage,
@@ -57,7 +58,7 @@ test("telegram: status, poll and send wire shapes", async () => {
       return { configured: true, allowedChatIdSet: false, allowAnyChat: false };
     }
     if (command === "sen_telegram_poll_once") {
-      return { updates: [update(1, 100, "hi")] };
+      return { updates: [update(1, 100, "hi")], nextOffset: 2, ackOffsets: [2] };
     }
     if (command === "sen_telegram_send") {
       return { sent: true };
@@ -71,7 +72,11 @@ test("telegram: status, poll and send wire shapes", async () => {
     allowAnyChat: false,
   });
   const polled = await pollTelegramOnce(contract());
-  assert.deepEqual(polled, { updates: [update(1, 100, "hi")] });
+  assert.deepEqual(polled, {
+    updates: [update(1, 100, "hi")],
+    nextOffset: 2,
+    ackOffsets: [2],
+  });
   const sent = await sendTelegramMessage(contract(), 100, "hello");
   assert.deepEqual(sent, { sent: true });
   assert.deepEqual(seen[0].args, { contract: contract() });
@@ -82,9 +87,49 @@ test("telegram: status, poll and send wire shapes", async () => {
   });
 });
 
+test("telegram: poll exposes offset and ack uses separate command", async () => {
+  const seen: Array<{ command: string; args: unknown }> = [];
+  setBridgeTransport(async (command, args) => {
+    seen.push({ command, args });
+    if (command === "sen_telegram_poll_once") {
+      return { updates: [update(1, 100, "hi")], nextOffset: 2, ackOffsets: [2] };
+    }
+    if (command === "sen_telegram_ack") return { acknowledged: true };
+    if (command === "sen_telegram_send") return { sent: true };
+    throw new Error("unexpected " + command);
+  });
+  const polled = await pollTelegramOnce(contract());
+  assert.equal(polled.nextOffset, 2);
+  const result = await acknowledgeTelegramBatch(contract(), 2, [2]);
+  assert.deepEqual(result, { acknowledged: true });
+  assert.deepEqual(seen[1].args, { contract: contract(), nextOffset: 2 });
+
+  const batchWithoutBoundary = {
+    updates: [update(1, 100, "hi")],
+    nextOffset: 2,
+    ackOffsets: [2],
+  };
+  await assert.rejects(
+    () => acknowledgeTelegramBatch(contract(), 10, batchWithoutBoundary.ackOffsets),
+    /not a pending delivery boundary/,
+  );
+
+  const pendingNoAck = {
+    updates: [update(1, 100, "hi")],
+    nextOffset: 2,
+    ackOffsets: [2],
+  };
+  await assert.rejects(
+    () => acknowledgeTelegramBatch(contract(), 1, pendingNoAck.ackOffsets),
+    /not a pending delivery boundary/,
+  );
+});
+
 test("telegram: malformed poll result throws", async () => {
   setBridgeTransport(async () => ({
     updates: [{ updateId: "not a number", chatId: 100, text: "hi" }],
+    nextOffset: 2,
+    ackOffsets: [2],
   }));
   await assert.rejects(() => pollTelegramOnce(contract()), /malformed/);
 });
@@ -105,10 +150,11 @@ test("telegram loop: updates route to the chat in order, loop stops on stop()", 
       await new Promise((resolve) => setTimeout(resolve, 1));
       polls += 1;
       if (polls === 1) {
-        return { updates: [update(1, 100, "one"), update(2, 100, "two")] };
+        return { updates: [update(1, 100, "one"), update(2, 100, "two")], nextOffset: 3, ackOffsets: [2, 3] };
       }
-      return { updates: [] };
+      return { updates: [], nextOffset: 3, ackOffsets: [3] };
     },
+    acknowledge: async (_contract, _offset) => stop(),
   });
   await new Promise((resolve) => setTimeout(resolve, 50));
   stop();
@@ -120,63 +166,160 @@ test("telegram loop: updates route to the chat in order, loop stops on stop()", 
   assert.ok(polls >= 1);
 });
 
-test("telegram loop: a failed round backs off 1s and retries", async () => {
-  const sleeps: number[] = [];
-  let polls = 0;
+test("telegram loop: sends distinct contracts and acknowledges a delivered batch", async () => {
+  const calls: string[] = [];
+  const actors: string[] = [];
+  const offsets: number[] = [];
+  let stopped = false;
   const fakeChat = {
-    send: async () => {},
+    send: async (_channel: string, text: string) => {
+      calls.push(text);
+    },
+  } as unknown as ChatSession;
+  const stop = startTelegramLoop(fakeChat, (channel, purpose) => {
+    actors.push(`${channel}:${purpose}`);
+    return contract();
+  }, {
+    pollOnce: async () => ({
+      updates: [update(1, 100, "one"), update(2, 100, "two")],
+      nextOffset: 3,
+      ackOffsets: [2, 3],
+    }),
+    acknowledge: async (_contract, offset, boundaries) => {
+      offsets.push(offset);
+      assert.deepEqual(boundaries, [2, 3]);
+      stop();
+      stopped = true;
+    },
+    sleep: async () => {},
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  stop();
+  assert.equal(stopped, true);
+  assert.deepEqual(calls, ["one", "two"]);
+  assert.deepEqual(offsets, [3]);
+  assert.deepEqual(actors, ["telegram:telegram poll", "telegram:telegram poll acknowledgement"]);
+});
+
+test("telegram loop: failed chat delivery leaves batch unacked and retries same batch", async () => {
+  const calls: string[] = [];
+  const acked: number[] = [];
+  let pollCalls = 0;
+  let stopped = false;
+  const fakeChat = {
+    send: async (_channel: string, text: string) => {
+      calls.push(text);
+      if (calls.length === 1) throw new Error("delivery failed");
+    },
   } as unknown as ChatSession;
   const stop = startTelegramLoop(fakeChat, () => contract(), {
-    pollOnce: async (): Promise<TelegramPollResult> => {
-      // Yield to the macrotask queue each round, like the real
-      // long-poll does (see the first loop test).
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      polls += 1;
-      if (polls === 1) {
-        throw new Error("network down");
-      }
-      return { updates: [] };
+    pollOnce: async () => {
+      pollCalls += 1;
+      return {
+        updates: [update(1, 100, "one")],
+        nextOffset: 2,
+        ackOffsets: [2],
+      };
     },
+    acknowledge: async (_contract, offset) => {
+      acked.push(offset);
+      stop();
+      stopped = true;
+    },
+    sleep: async () => {},
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  stop();
+  assert.equal(stopped, true);
+  assert.equal(pollCalls, 2);
+  assert.deepEqual(calls, ["one", "one"]);
+  assert.deepEqual(acked, [2]);
+});
+
+test("telegram loop: failed poll backs off then retries and ack completes loop", async () => {
+  const sleeps: number[] = [];
+  const errors: string[] = [];
+  let polls = 0;
+  let stopped = false;
+  const fakeChat = { send: async () => {} } as unknown as ChatSession;
+  const stop = startTelegramLoop(fakeChat, () => contract(), {
+    pollOnce: async () => {
+      polls += 1;
+      if (polls === 1) throw new Error("network down");
+      return { updates: [], nextOffset: 0, ackOffsets: [0] };
+    },
+    acknowledge: async () => {
+      stop();
+      stopped = true;
+    },
+    onError: (error) => errors.push(String(error)),
     sleep: async (ms: number) => {
       sleeps.push(ms);
     },
   });
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await new Promise((resolve) => setTimeout(resolve, 20));
   stop();
+  assert.equal(stopped, true);
+  assert.deepEqual(errors, ["Error: network down"]);
   assert.deepEqual(sleeps, [1000]);
-  assert.ok(polls >= 2);
+  assert.equal(polls, 2);
 });
 
-test("telegram loop: a failed update does not kill the loop", async () => {
-  const routed: string[] = [];
-  let sends = 0;
+test("telegram loop: ack write failure is reported and does not mark success", async () => {
+  const errors: string[] = [];
+  let acknowledgements = 0;
+  let stopped = false;
+  const fakeChat = { send: async () => {} } as unknown as ChatSession;
+  const stop = startTelegramLoop(fakeChat, () => contract(), {
+    pollOnce: async () => ({ updates: [], nextOffset: 0, ackOffsets: [0] }),
+    acknowledge: async () => {
+      acknowledgements += 1;
+      throw new Error("offset write failed");
+    },
+    onError: (error) => {
+      errors.push(String(error));
+      stop();
+      stopped = true;
+    },
+    sleep: async () => {},
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  stop();
+  assert.equal(stopped, true);
+  assert.equal(acknowledgements, 1);
+  assert.deepEqual(errors, ["Error: offset write failed"]);
+});
+
+test("telegram loop: first delivery failure leaves batch unacked", async () => {
+  const errors: string[] = [];
+  let acknowledgements = 0;
+  let stopped = false;
   const fakeChat = {
-    send: async (_channel: string, text: string) => {
-      sends += 1;
-      if (sends === 1) {
-        throw new Error("chat send failed");
-      }
-      routed.push(text);
+    send: async () => {
+      throw new Error("chat send failed");
     },
   } as unknown as ChatSession;
-  let polls = 0;
   const stop = startTelegramLoop(fakeChat, () => contract(), {
-    pollOnce: async (): Promise<TelegramPollResult> => {
-      // Yield to the macrotask queue each round, like the real
-      // long-poll does (see the first loop test).
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      polls += 1;
-      if (polls === 1) {
-        return { updates: [update(1, 100, "first"), update(2, 100, "second")] };
-      }
-      return { updates: [] };
+    pollOnce: async () => ({
+      updates: [update(1, 100, "first")],
+      nextOffset: 2,
+      ackOffsets: [2],
+    }),
+    acknowledge: async () => {
+      acknowledgements += 1;
     },
+    onError: (error) => {
+      errors.push(String(error));
+      stop();
+      stopped = true;
+    },
+    sleep: async () => {},
   });
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await new Promise((resolve) => setTimeout(resolve, 20));
   stop();
-  // The first update failed, the loop logged it and routed the second.
-  assert.deepEqual(routed, ["second"]);
-  assert.equal(sends, 2);
+  assert.equal(stopped, true);
+  assert.equal(acknowledgements, 0);
+  assert.deepEqual(errors, ["Error: chat send failed"]);
 });
 
 // --- CI P2-6: wire shape locked against telegram.rs ---
@@ -297,7 +440,7 @@ test("telegram status and poll: no args key, contract only (CI P2-6)", async () 
   assert.ok(!("args" in statusPayload), "status takes no args struct, so the payload must not carry an args key");
   const pollPayload = await capturePayload(
     "sen_telegram_poll_once",
-    { updates: [] },
+    { updates: [], nextOffset: 0, ackOffsets: [0] },
     () => pollTelegramOnce(contract()),
   );
   assert.deepEqual(Object.keys(pollPayload), ["contract"]);
