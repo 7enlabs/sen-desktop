@@ -39,10 +39,11 @@ on 16/11/2026.
 
 ## Design
 
-The gate decides permission; it does not execute anything. A call
-that passes the gate still ends in `TOOL_EXECUTION_NOT_WIRED` on
-the backend, because real tool execution is a later phase — and
-that is honest: permission granted is not execution. The 6-step
+The gate decides permission. A call that passes the gate runs
+through the option A executor (`commands/tool_exec.rs`): read-only
+tools and drafts execute for real; anything else ends in the typed
+`TOOL_NOT_IMPLEMENTED` error — permission granted is not execution
+for tools that are not wired. The 6-step
 execution gate order (`packages/core/src/execution-gate.ts`) is
 unchanged and still asserted before the approval gate runs.
 
@@ -89,8 +90,8 @@ and writes an explicit allow rule.
   order, runs the approval gate scoped to the contract's session,
   records the evaluation, then refuses (`APPROVAL_REQUIRED` /
   `APPROVAL_NEVER_DENIED` / `TOOL_POLICY_DENIED`) or — when the
-  gate passes — fails with `TOOL_EXECUTION_NOT_WIRED`, because
-  execution is not filled in yet. `allow_tool()` adds a rule,
+  gate passes — executes wired option A tools, or fails with
+  `TOOL_NOT_IMPLEMENTED` for tools that are not wired. `allow_tool()` adds a rule,
   `approve_tool()` grants an approval in one session (empty
   session id fails closed), `revoke_tool()` removes one in one
   session (bool: a live grant was removed), `activity_log()` /
@@ -175,7 +176,7 @@ actions: call an auto tool, call a tier-2 tool without/with
 approval, call a forbidden tool with a rule and an approval, call
 an unknown tool, read the log | observable: the error code
 (`TOOL_POLICY_DENIED` / `APPROVAL_REQUIRED` /
-`APPROVAL_NEVER_DENIED` / `TOOL_EXECUTION_NOT_WIRED`), the log
+`APPROVAL_NEVER_DENIED` / `TOOL_NOT_IMPLEMENTED`), the log
 entries in seq order.
 
 ### 1. LAUNCH
@@ -247,9 +248,9 @@ entries in seq order.
 - Live model turn on a real provider: no live call was made; the
   gate path is proven only against the TS suite, the Rust harness,
   and mocked transports.
-- Real tool execution: no tool runs for real anywhere yet — a gate
-  pass still ends in `TOOL_EXECUTION_NOT_WIRED` on the backend by
-  design (execution is a later phase).
+- Real tool execution: option A read-only tools and drafts run
+  for real after a gate pass; other tools end in
+  `TOOL_NOT_IMPLEMENTED`.
 - Independent verification (producer ≠ verifier): this bundle is
   the producer's work; a verifier other than the producer checks it.
 
@@ -277,7 +278,7 @@ entries in seq order.
 | `cargo test` in src-tauri (full crate) | NOT RUN | gdk-3.0 missing on this box |
 | `cargo clippy` | NOT RUN | same blocker |
 | Live provider turn | NOT RUN | no live call made (free-only rule) |
-| Real tool execution | NOT RUN | gate pass still ends in TOOL_EXECUTION_NOT_WIRED by design |
+| Real tool execution | PASS | option A executor runs read-only tools and drafts after a gate pass |
 | Independent review | NOT RUN | producer bundle; a verifier other than the producer checks it |
 
 Risks left: the Tauri wrappers (`tools.rs` approve/log commands)

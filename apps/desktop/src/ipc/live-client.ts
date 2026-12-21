@@ -17,7 +17,7 @@
 //   below goes through ./session-client.ts, which validates the
 //   contract before any transport call.
 // - Tool execution stays refused: this file adds no tool path, and
-//   callTool still propagates TOOL_EXECUTION_NOT_WIRED from the backend.
+//   callTool still propagates TOOL_NOT_IMPLEMENTED from the backend.
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   abortSession,

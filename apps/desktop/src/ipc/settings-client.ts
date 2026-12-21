@@ -197,3 +197,22 @@ export function routerRouteCostLabel(route: RouterRoute): string {
 export function describeRouterRoute(route: RouterRoute): string {
   return `${route.provider} · ${route.model} · ${routerRouteCostLabel(route)}`;
 }
+
+export interface ToolPolicyResult {
+  allow: string[];
+  toolRoot: string | null;
+}
+
+export async function getToolPolicy(
+  contract: ActionContract,
+): Promise<ToolPolicyResult> {
+  return invoke("sen_tool_policy_get", { contract });
+}
+
+export async function setToolPolicy(
+  contract: ActionContract,
+  allow: string[],
+  toolRoot: string | null,
+): Promise<ToolPolicyResult> {
+  return invoke("sen_tool_policy_set", { contract, args: { allow, toolRoot } });
+}

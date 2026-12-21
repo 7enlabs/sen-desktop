@@ -448,11 +448,11 @@ test("live-client abort: backend refusal surfaces, local stays Running", async (
 
 test("live-client: tool execution is still refused in the live phase", async () => {
   setBridgeTransport(async () => {
-    throw new Error("TOOL_EXECUTION_NOT_WIRED: no tool ran");
+    throw new Error("TOOL_NOT_IMPLEMENTED: no tool ran");
   });
   await assert.rejects(
     () => callTool(contract(), "my-tool"),
-    /TOOL_EXECUTION_NOT_WIRED/,
+    /TOOL_NOT_IMPLEMENTED/,
   );
   setBridgeTransport(null);
 });

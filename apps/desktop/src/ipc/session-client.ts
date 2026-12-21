@@ -24,7 +24,7 @@
 //   failure mode (SDK abort throws after the backend already cancelled)
 //   has no subject left; abort is a pure state transition on both sides.
 // - tool_call: the backend validates + gates, then refuses with
-//   TOOL_EXECUTION_NOT_WIRED (gate execute step + permission layer are
+//   TOOL_NOT_IMPLEMENTED (gate execute step + permission layer are
 //   later phases). The error propagates, never a fake success.
 // - events_subscribe: backend records the subscriber; the event stream
 //   flows from the backend (Tauri events) while a CLI turn runs — see
@@ -346,6 +346,7 @@ export async function unsubscribeSession(
 export async function callTool(
   contract: ActionContract,
   toolName: string,
+  args: Record<string, unknown> = {},
 ): Promise<unknown> {
-  return invoke("sen_tool_call", { contract, toolName });
+  return invoke("sen_tool_call", { contract, toolName, args });
 }

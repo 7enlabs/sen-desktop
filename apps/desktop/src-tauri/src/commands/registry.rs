@@ -37,7 +37,7 @@
 // - Tool execution is NOT filled in here: the contract is validated,
 //   the 6-step gate order is asserted, and the P0-2 approval gate
 //   decides (auto / ask-first / never + default-deny policy), then
-//   the call fails loudly with TOOL_EXECUTION_NOT_WIRED when the gate
+//   the call fails loudly with TOOL_NOT_IMPLEMENTED when the gate
 //   passes, because the gate execute step itself is a later phase.
 //   A gate refusal (APPROVAL_REQUIRED / APPROVAL_NEVER_DENIED /
 //   TOOL_POLICY_DENIED) fails before any execution is attempted.
@@ -179,7 +179,7 @@ pub const ERR_DUPLICATE_SESSION: &str = "DUPLICATE_SESSION";
 pub const ERR_DUPLICATE_STEER: &str = "DUPLICATE_STEER";
 pub const ERR_ILLEGAL_TRANSITION: &str = "ILLEGAL_TRANSITION";
 pub const ERR_INVALID_CONTRACT: &str = "INVALID_CONTRACT";
-pub const ERR_TOOL_EXECUTION_NOT_WIRED: &str = "TOOL_EXECUTION_NOT_WIRED";
+pub const ERR_TOOL_NOT_IMPLEMENTED: &str = "TOOL_NOT_IMPLEMENTED";
 pub const ERR_APPROVAL_REQUIRED: &str = "APPROVAL_REQUIRED";
 pub const ERR_APPROVAL_NEVER_DENIED: &str = "APPROVAL_NEVER_DENIED";
 pub const ERR_TOOL_POLICY_DENIED: &str = "TOOL_POLICY_DENIED";
@@ -433,6 +433,7 @@ pub struct Registry {
     /// and the append-only activity log. The policy starts empty on
     /// purpose: no tool runs until a rule allows it by name.
     tool_policy: ToolPolicy,
+    tool_root: Option<PathBuf>,
     approvals: ApprovalStore,
     activity_log: ActivityLog,
     /// Test-only abort grace for bridges created after the call (R2B-07):
@@ -519,6 +520,7 @@ impl Registry {
             #[cfg(test)]
             abort_grace_override: None,
             tool_policy: ToolPolicy::new(),
+            tool_root: None,
             approvals: ApprovalStore::new(),
             activity_log: ActivityLog::new(),
         }
@@ -1408,6 +1410,18 @@ impl Registry {
         self.tool_policy = policy;
     }
 
+    pub fn tool_policy(&self) -> ToolPolicy {
+        self.tool_policy.clone()
+    }
+
+    pub fn set_tool_root(&mut self, root: Option<PathBuf>) {
+        self.tool_root = root;
+    }
+
+    pub fn tool_root(&self) -> Option<PathBuf> {
+        self.tool_root.clone()
+    }
+
     pub fn approve_tool(
         &mut self,
         tool_name: &str,
@@ -1464,13 +1478,22 @@ impl Registry {
     /// append-only activity log — allowed, refused, and
     /// awaiting-approval alike. A gate refusal fails here, before any
     /// execution is attempted. When the gate passes, the call still
-    /// fails loudly with TOOL_EXECUTION_NOT_WIRED: the gate execute
+    /// fails loudly with TOOL_NOT_IMPLEMENTED: the gate execute
     /// step is a later phase, and no tool runs for real yet.
     pub fn tool_call(
         &mut self,
         contract: &ActionContract,
         tool_name: &str,
-    ) -> Result<(), CommandError> {
+    ) -> Result<super::tool_exec::ToolResult, CommandError> {
+        self.tool_call_with_args(contract, tool_name, &serde_json::json!({}))
+    }
+
+    pub fn tool_call_with_args(
+        &mut self,
+        contract: &ActionContract,
+        tool_name: &str,
+        args: &serde_json::Value,
+    ) -> Result<super::tool_exec::ToolResult, CommandError> {
         validate_contract(contract)?;
         validate_tool_session(contract)?;
         if tool_name.is_empty() {
@@ -1498,14 +1521,27 @@ impl Registry {
             &contract.session_id,
         );
         match evaluation.decision {
-            GateDecision::Allow => Err(CommandError::new(
-                ERR_TOOL_EXECUTION_NOT_WIRED,
-                "Approval gate passed, but tool execution is NOT FILLED IN YET: gate execute step is a later phase, no tool ran.",
-            )),
-            GateDecision::AskFirst => Err(CommandError::new(
-                ERR_APPROVAL_REQUIRED,
-                &evaluation.reason,
-            )),
+            GateDecision::Allow => {
+                let ctx = super::tool_exec::ToolContext {
+                    root: self.tool_root.clone(),
+                    drafts_dir: self.settings_dir.as_ref().map(|d| d.join("sen-drafts")),
+                    session_ids: self.session_order.iter().cloned().collect(),
+                    memory: None,
+                };
+                let hash = super::tool_exec::args_hash(args);
+                let outcome = super::tool_exec::execute(tool_name, args, &ctx);
+                self.activity_log.record_execution(
+                    &contract.actor,
+                    tool_name,
+                    evaluation.tier,
+                    outcome.is_ok(),
+                    &hash,
+                );
+                outcome
+            }
+            GateDecision::AskFirst => {
+                Err(CommandError::new(ERR_APPROVAL_REQUIRED, &evaluation.reason))
+            }
             GateDecision::Deny => {
                 if evaluation.tier == super::approval_gate::ApprovalTier::Never {
                     Err(CommandError::new(
@@ -1654,6 +1690,7 @@ exit 1"#;
             model: "some/model:free".to_string(),
             base_url: None,
             router: None,
+            ..Default::default()
         }
         .save(&dir)
         .unwrap();
@@ -1674,6 +1711,7 @@ exit 1"#;
             model: "some/model:free".to_string(),
             base_url: Some("https://example.invalid/v1".to_string()),
             router: None,
+            ..Default::default()
         }
         .save(&dir)
         .unwrap();
@@ -2728,9 +2766,11 @@ i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done"#;
         let mut reg = Registry::new();
         reg.allow_tool("read_file");
         let err = reg.tool_call(&contract(), "read_file").unwrap_err();
-        assert_eq!(err.code, ERR_TOOL_EXECUTION_NOT_WIRED);
+        assert_eq!(err.code, super::super::tool_exec::ERR_TOOL_NOT_CONFIGURED);
         let entries = reg.activity_log();
-        assert_eq!(entries.len(), 1);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].result, "execution-failed");
+        assert!(entries[1].args_hash.is_some());
         assert_eq!(entries[0].seq, 1);
         assert_eq!(entries[0].tool, "read_file");
         assert_eq!(entries[0].decision, GateDecision::Allow);
@@ -2756,12 +2796,13 @@ i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done"#;
         assert_eq!(reg.activity_log()[0].result, "awaiting-approval");
         reg.approve_tool("send_message", "k1", "zen", "s1").unwrap();
         let err = reg.tool_call(&contract(), "send_message").unwrap_err();
-        assert_eq!(err.code, ERR_TOOL_EXECUTION_NOT_WIRED);
+        assert_eq!(err.code, ERR_TOOL_NOT_IMPLEMENTED);
         let entries = reg.activity_log();
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].seq, 1);
         assert_eq!(entries[1].seq, 2);
         assert_eq!(entries[1].result, "allowed");
+        assert_eq!(entries[2].result, "execution-failed");
         // A different idempotency key is a different call: still waiting.
         let mut other = contract();
         other.idempotency_key = "k2".to_string();
@@ -2773,14 +2814,14 @@ i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done"#;
     fn tool_call_approval_is_single_use() {
         // P1-4: one grant authorizes exactly one allowed call. The
         // first tool_call passes the gate (and ends in
-        // TOOL_EXECUTION_NOT_WIRED, because execution is a later
+        // TOOL_NOT_IMPLEMENTED, because execution is a later
         // phase); the same tool + key again waits for a fresh
         // approval instead of passing on the spent grant.
         let mut reg = Registry::new();
         reg.allow_tool("send_message");
         reg.approve_tool("send_message", "k1", "zen", "s1").unwrap();
         let err = reg.tool_call(&contract(), "send_message").unwrap_err();
-        assert_eq!(err.code, ERR_TOOL_EXECUTION_NOT_WIRED);
+        assert_eq!(err.code, ERR_TOOL_NOT_IMPLEMENTED);
         let err = reg.tool_call(&contract(), "send_message").unwrap_err();
         assert_eq!(err.code, ERR_APPROVAL_REQUIRED);
         assert_eq!(reg.list_approvals().len(), 0);
@@ -2802,9 +2843,9 @@ i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done"#;
         let err = reg.tool_call(&other, "send_message").unwrap_err();
         assert_eq!(err.code, ERR_APPROVAL_REQUIRED);
         // Same session: the gate passes (execution is still not
-        // wired, so this ends in TOOL_EXECUTION_NOT_WIRED).
+        // wired, so this ends in TOOL_NOT_IMPLEMENTED).
         let err = reg.tool_call(&contract(), "send_message").unwrap_err();
-        assert_eq!(err.code, ERR_TOOL_EXECUTION_NOT_WIRED);
+        assert_eq!(err.code, ERR_TOOL_NOT_IMPLEMENTED);
         // The allow spent the grant: the same session waits again now.
         let err = reg.tool_call(&contract(), "send_message").unwrap_err();
         assert_eq!(err.code, ERR_APPROVAL_REQUIRED);
@@ -2828,7 +2869,7 @@ i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done"#;
         assert!(reg.activity_log().is_empty());
         // The grant is untouched: session A still passes the gate.
         let err = reg.tool_call(&contract(), "send_message").unwrap_err();
-        assert_eq!(err.code, ERR_TOOL_EXECUTION_NOT_WIRED);
+        assert_eq!(err.code, ERR_TOOL_NOT_IMPLEMENTED);
     }
 
     // P1-4 Rust session: revoke is scoped the same way — revoking
@@ -3016,7 +3057,7 @@ i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done"#;
     #[test]
     fn q6_tool_call_refuses_terminal_sessions() {
         // T3: tool_call on a terminal session refuses with
-        // ILLEGAL_TRANSITION — never TOOL_EXECUTION_NOT_WIRED —
+        // ILLEGAL_TRANSITION — never TOOL_NOT_IMPLEMENTED —
         // and writes no activity log entry.
         for (state, tag) in [
             (SessionState::Completed, "q6t3c"),
@@ -3123,7 +3164,7 @@ i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done"#;
         let mut ghost = contract();
         ghost.session_id = "ghost".to_string();
         let err = reg.tool_call(&ghost, "read_file").unwrap_err();
-        assert_eq!(err.code, ERR_TOOL_EXECUTION_NOT_WIRED);
+        assert_eq!(err.code, super::super::tool_exec::ERR_TOOL_NOT_CONFIGURED);
         // A different idempotency key has no grant: still waiting.
         ghost.idempotency_key = "k2".to_string();
         let err = reg.tool_call(&ghost, "send_message").unwrap_err();
@@ -3408,6 +3449,7 @@ exit 2; fi"#,
             model: DEFAULT_MODEL.to_string(),
             base_url: None,
             router: Some(RouterConfig::default()),
+            ..Default::default()
         }
         .save(&dir)
         .unwrap();
@@ -3422,6 +3464,7 @@ exit 2; fi"#,
                 model: DEFAULT_MODEL.to_string(),
                 base_url: None,
                 router: Some(config),
+                ..Default::default()
             }
             .save(&vdir)
             .unwrap();
@@ -3487,6 +3530,7 @@ exit 2"#,
             model: DEFAULT_MODEL.to_string(),
             base_url: None,
             router: Some(RouterConfig::default()),
+            ..Default::default()
         }
         .save(&dir)
         .unwrap();
@@ -3500,6 +3544,7 @@ exit 2"#,
             model: DEFAULT_MODEL.to_string(),
             base_url: None,
             router: Some(changed),
+            ..Default::default()
         }
         .save(&vdir)
         .unwrap();
@@ -3577,6 +3622,7 @@ exit 4"#;
             model: "some/model:free".to_string(),
             base_url: None,
             router: Some(config),
+            ..Default::default()
         }
         .save(&dir)
         .unwrap();

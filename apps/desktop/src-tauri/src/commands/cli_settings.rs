@@ -19,6 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use super::approval_gate::ToolPolicy;
 use super::atomic_file::write_atomic;
 use super::model_router::{
     default_routes, validate_router_config, Route, RouterConfig, DEFAULT_BASE_URL,
@@ -43,6 +44,10 @@ pub struct CliSettings {
     /// order); the legacy model/base_url are then only the fallback
     /// when the router has no usable route.
     pub router: Option<RouterConfig>,
+    /// Wired tools (option A): explicit allow-list, empty denies all.
+    pub tool_policy: Option<ToolPolicy>,
+    /// Root directory read tools may read inside. None: not configured.
+    pub tool_root: Option<String>,
 }
 
 impl Default for CliSettings {
@@ -51,6 +56,8 @@ impl Default for CliSettings {
             model: DEFAULT_MODEL.to_string(),
             base_url: None,
             router: None,
+            tool_policy: None,
+            tool_root: None,
         }
     }
 }
@@ -198,10 +205,25 @@ impl CliSettings {
                 _ => None,
             }
         });
+        let tool_policy = value.get("tool_policy").and_then(|v| {
+            let parsed: Result<ToolPolicy, _> = serde_json::from_value(v.clone());
+            match parsed {
+                Ok(policy) if policy.validate().is_empty() => Some(policy),
+                _ => None,
+            }
+        });
+        let tool_root = value
+            .get("tool_root")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_string);
         CliSettings {
             model,
             base_url,
             router,
+            tool_policy,
+            tool_root,
         }
     }
 
@@ -289,6 +311,14 @@ impl CliSettings {
                 value["router"] = router_value;
             }
         }
+        if let Some(policy) = &self.tool_policy {
+            if let Ok(policy_value) = serde_json::to_value(policy) {
+                value["tool_policy"] = policy_value;
+            }
+        }
+        if let Some(root) = &self.tool_root {
+            value["tool_root"] = serde_json::Value::String(root.clone());
+        }
         let text = match serde_json::to_string_pretty(&value) {
             Ok(text) => text,
             Err(e) => return Err(format!("Cannot serialize settings: {}", e)),
@@ -364,6 +394,8 @@ mod tests {
             model: "some/model:free".to_string(),
             base_url: None,
             router: None,
+            tool_policy: None,
+            tool_root: None,
         };
         settings.save(&dir).unwrap();
         assert_eq!(CliSettings::load(&dir), settings);
@@ -405,6 +437,8 @@ mod tests {
             model: "some/model:free".to_string(),
             base_url: Some("https://example.invalid/v1".to_string()),
             router: None,
+            tool_policy: None,
+            tool_root: None,
         };
         settings.save(&dir).unwrap();
         assert_eq!(CliSettings::load(&dir), settings);
@@ -431,6 +465,7 @@ mod tests {
                 model: "some/model:free".to_string(),
                 base_url: None,
                 router: None,
+                ..Default::default()
             }
         );
         std::fs::write(
@@ -469,6 +504,8 @@ mod tests {
             model: "some/model:free".to_string(),
             base_url: Some("   ".to_string()),
             router: None,
+            tool_policy: None,
+            tool_root: None,
         };
         settings.save(&dir).unwrap();
         let loaded = CliSettings::load(&dir);
@@ -492,6 +529,7 @@ mod tests {
             model: "some/model:free".to_string(),
             base_url: None,
             router: Some(config),
+            ..Default::default()
         };
         settings.save(&dir).unwrap();
         let loaded = CliSettings::load(&dir);
@@ -743,6 +781,8 @@ mod tests {
             model: "keep/me:free".to_string(),
             base_url: Some("https://example.invalid/v1".to_string()),
             router: None,
+            tool_policy: None,
+            tool_root: None,
         };
         before.save(&dir).unwrap();
         let err = CliSettings::update(&dir, |_| Err::<(), String>("nope".to_string())).unwrap_err();

@@ -25,6 +25,9 @@ libc = "0.2"
 # Already in Cargo.lock as a transitive dependency (1.29.0, via
 # tauri); adding it direct keeps the lockfile's version.
 uuid = { version = "1", features = ["v4"] }
+# Wired tools (option A): SHA-256 of tool args for the activity log.
+# Already in Cargo.lock as a transitive dependency (0.11.3).
+sha2 = "0.11"
 # P0-1: Telegram Bot API client (blocking, rustls). Version 0.12, not
 # 0.13: 0.13 renamed the `rustls-tls` feature to `rustls` and needs
 # `aws-lc-rs`, which is not in the local cargo cache; 0.12 uses ring,

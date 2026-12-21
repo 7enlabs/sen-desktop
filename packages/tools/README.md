@@ -18,9 +18,9 @@ and records every evaluation in the activity log when one is passed
 in. A refused call throws FAIL-loud (`APPROVAL_REQUIRED`,
 `APPROVAL_NEVER_DENIED`, or `TOOL_POLICY_DENIED`); an allowed call
 returns its evaluation — permission granted, not executed. The
-backend registry is the enforcing side: its `tool_call` ends in
-`TOOL_EXECUTION_NOT_WIRED` after the gate passes, because real tool
-execution is a later phase. No narrow Mika mode is applied, no mode
+backend registry is the enforcing side: its `tool_call` executes
+option A read-only tools after the gate passes and ends in
+`TOOL_NOT_IMPLEMENTED` for tools that are not wired. No narrow Mika mode is applied, no mode
 switch mid-run, no disabling of the protection layer.
 
 ## Package scope note
