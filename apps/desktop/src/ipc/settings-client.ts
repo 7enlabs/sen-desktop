@@ -206,7 +206,7 @@ export interface ToolPolicyResult {
 export async function getToolPolicy(
   contract: ActionContract,
 ): Promise<ToolPolicyResult> {
-  return invoke("sen_tool_policy_get", { contract });
+  return invoke("sen_tool_policy_get", { contract }) as Promise<ToolPolicyResult>;
 }
 
 export async function setToolPolicy(
@@ -214,5 +214,5 @@ export async function setToolPolicy(
   allow: string[],
   toolRoot: string | null,
 ): Promise<ToolPolicyResult> {
-  return invoke("sen_tool_policy_set", { contract, args: { allow, toolRoot } });
+  return invoke("sen_tool_policy_set", { contract, args: { allow, toolRoot } }) as Promise<ToolPolicyResult>;
 }
