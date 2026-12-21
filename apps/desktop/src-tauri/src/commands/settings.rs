@@ -266,3 +266,85 @@ pub fn sen_settings_set_router(
     }
     Ok(router_result(&config))
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolPolicyResult {
+    pub allow: Vec<String>,
+    pub tool_root: Option<String>,
+}
+
+fn tool_policy_result(settings: &CliSettings) -> ToolPolicyResult {
+    let mut allow: Vec<String> = settings
+        .tool_policy
+        .as_ref()
+        .map(|p| p.allow.iter().cloned().collect())
+        .unwrap_or_default();
+    allow.sort();
+    ToolPolicyResult {
+        allow,
+        tool_root: settings.tool_root.clone(),
+    }
+}
+
+/// sen_tool_policy_get: stored allow-list + tool root (option A).
+#[tauri::command]
+pub fn sen_tool_policy_get(
+    app: AppHandle,
+    contract: ContractArgs,
+) -> Result<ToolPolicyResult, String> {
+    validate_contract(&contract.to_registry()).map_err(|e| e.to_wire())?;
+    let settings = match settings_dir(&app) {
+        Some(dir) => CliSettings::load(&dir),
+        None => CliSettings::default(),
+    };
+    Ok(tool_policy_result(&settings))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetToolPolicyArgs {
+    pub allow: Vec<String>,
+    pub tool_root: Option<String>,
+}
+
+/// sen_tool_policy_set: store allow-list + tool root, apply to the
+/// live Registry at once. Only auto-tier tools may be allowed here;
+/// ask-first and never tools stay governed by the approval gate.
+#[tauri::command]
+pub fn sen_tool_policy_set(
+    app: AppHandle,
+    state: State<'_, Mutex<Registry>>,
+    args: SetToolPolicyArgs,
+    contract: ContractArgs,
+) -> Result<ToolPolicyResult, String> {
+    validate_contract(&contract.to_registry()).map_err(|e| e.to_wire())?;
+    for name in &args.allow {
+        if super::approval_gate::classify_tool(name) != super::approval_gate::ApprovalTier::Auto {
+            return Err(format!(
+                "INVALID_CONTRACT: only auto-tier tools can be enabled in Settings: {}",
+                name
+            ));
+        }
+    }
+    let dir = settings_dir(&app)
+        .ok_or_else(|| "INVALID_CONTRACT: app config dir is not available, FAIL".to_string())?;
+    let allow = args.allow.clone();
+    let root = args.tool_root.clone().filter(|r| !r.trim().is_empty());
+    let settings = CliSettings::update(&dir, |settings| {
+        settings.tool_policy = Some(super::approval_gate::ToolPolicy {
+            allow: allow.iter().cloned().collect(),
+        });
+        settings.tool_root = root.clone();
+        Ok(settings.clone())
+    })
+    .map_err(|e| format!("INVALID_CONTRACT: {}", e))?;
+    if let Ok(mut registry) = state.lock() {
+        if let Some(policy) = &settings.tool_policy {
+            registry.set_tool_policy(policy.clone());
+        }
+        registry.set_tool_root(settings.tool_root.as_ref().map(std::path::PathBuf::from));
+        registry.set_settings_dir(dir);
+    }
+    Ok(tool_policy_result(&settings))
+}

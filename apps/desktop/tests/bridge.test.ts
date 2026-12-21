@@ -128,11 +128,11 @@ test("bridge: valid call passes command and args through, returns result", async
 
 test("bridge: transport error propagates with code intact", async () => {
   setBridgeTransport(async () => {
-    throw new Error("TOOL_EXECUTION_NOT_WIRED: no tool ran");
+    throw new Error("TOOL_NOT_IMPLEMENTED: no tool ran");
   });
   await assert.rejects(
     () => invoke("sen_tool_call", { contract: contract(), toolName: "t" }),
-    /TOOL_EXECUTION_NOT_WIRED: no tool ran/,
+    /TOOL_NOT_IMPLEMENTED: no tool ran/,
   );
   setBridgeTransport(null);
 });
@@ -247,9 +247,9 @@ test("session-client abort: backend + local Cancelled through IPC", async () => 
 
 test("session-client tool call: backend refusal propagates, never faked", async () => {
   setBridgeTransport(async () => {
-    throw new Error("TOOL_EXECUTION_NOT_WIRED: no tool ran");
+    throw new Error("TOOL_NOT_IMPLEMENTED: no tool ran");
   });
-  await assert.rejects(() => callTool(contract(), "my-tool"), /TOOL_EXECUTION_NOT_WIRED/);
+  await assert.rejects(() => callTool(contract(), "my-tool"), /TOOL_NOT_IMPLEMENTED/);
   setBridgeTransport(null);
 });
 

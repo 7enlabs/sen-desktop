@@ -34,4 +34,5 @@ pub mod skills;
 pub mod stream_json;
 pub mod telegram;
 pub mod telegram_client;
+pub mod tool_exec;
 pub mod tools;

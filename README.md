@@ -16,9 +16,9 @@ desktop chat + Telegram bridge + file memory, morning brief, MCP client and
 SKILL.md registry. Pi SDK is not in the webview: PR #33 moved it to the
 backend CLI. Rust dependencies are pinned in `Cargo.lock` (4,874 lines).
 
-Known limits: tool execution itself is not wired yet - the approval gate
-decides and records permission, then the backend returns
-`TOOL_EXECUTION_NOT_WIRED` (docs/approval-gate.md). Release v0.1.0 predates
+Known limits: option A tool execution is wired for read-only tools
+and drafts; other tools return `TOOL_NOT_IMPLEMENTED` after the
+approval gate (docs/approval-gate.md). Release v0.1.0 predates
 #123 (missing capability ACL for event listen/unlisten) and #124 (sessionId
 wire keys were snake_case); both are fixed on main but no v0.1.1 is cut yet.
 Name unification is still pending the 10/11 decision (all names temporary).

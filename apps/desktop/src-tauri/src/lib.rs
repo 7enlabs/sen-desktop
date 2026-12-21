@@ -57,6 +57,14 @@ pub fn run() {
                 if let Some(state) = app.try_state::<Mutex<Registry>>() {
                     if let Ok(mut registry) = state.lock() {
                         registry.set_settings_dir(dir.clone());
+                        // Wired tools (option A): restore the stored
+                        // allow-list and tool root so a restart keeps
+                        // the policy the user enabled in Settings.
+                        let settings = commands::cli_settings::CliSettings::load(&dir);
+                        if let Some(policy) = settings.tool_policy {
+                            registry.set_tool_policy(policy);
+                        }
+                        registry.set_tool_root(settings.tool_root.map(std::path::PathBuf::from));
                     }
                 }
                 // Skills root for the Rust SkillRegistry (Tauri
@@ -114,6 +122,8 @@ pub fn run() {
             commands::settings::sen_settings_set_base_url,
             commands::settings::sen_settings_get_router,
             commands::settings::sen_settings_set_router,
+            commands::settings::sen_tool_policy_get,
+            commands::settings::sen_tool_policy_set,
             commands::memory::sen_memory_read,
             commands::memory::sen_memory_add,
             commands::memory::sen_memory_forget,

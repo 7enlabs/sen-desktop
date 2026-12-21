@@ -12,8 +12,8 @@
 // An allowed call returns its evaluation: permission granted, NOT
 // executed — the tool itself still runs (or is refused) by the caller,
 // and the backend registry is the enforcing side (its tool_call ends
-// in TOOL_EXECUTION_NOT_WIRED after the gate passes, because real
-// tool execution is a later phase).
+// option A read-only tools after the gate passes, and ends in
+// TOOL_NOT_IMPLEMENTED for tools that are not wired).
 // Minimal contract type at the tools layer; no backwards import from
 // apps/desktop. The core import below is a relative path, the same
 // style apps/desktop uses to import packages/core.

@@ -3,9 +3,10 @@
 // commands/registry.rs, which validates the contract, asserts the 6-step
 // gate order, runs the P0-2 approval gate (auto / ask-first / never +
 // default-deny policy), and records every evaluation in the append-only
-// activity log. No tool runs for real in this phase: when the gate
-// passes, sen_tool_call still ends in TOOL_EXECUTION_NOT_WIRED, and
-// that is honest — permission granted is not execution.
+// activity log. Option A tools run for real after a gate pass
+// (commands/tool_exec.rs: read-only tools and drafts); every other
+// tool ends in the typed TOOL_NOT_IMPLEMENTED error — permission
+// granted is not execution for tools that are not wired.
 // sen_tool_approve grants one approval (one tool + one idempotency
 // key in one session, by a named granter); sen_tool_revoke removes
 // one approval (one tool + one idempotency key in one session, true
@@ -24,17 +25,22 @@ use super::session::ContractArgs;
 
 /// sen_tool_call: contract + gate order are real checks, the P0-2
 /// approval gate is a real decision, and the evaluation is recorded.
-/// A success here would be a lie (execution is not wired yet), so a
-/// gate pass still returns the typed TOOL_EXECUTION_NOT_WIRED error.
+/// After a gate pass, wired option A tools execute with their args;
+/// unwired tools return the typed TOOL_NOT_IMPLEMENTED error.
 #[tauri::command]
 pub fn sen_tool_call(
     state: State<'_, Mutex<Registry>>,
     tool_name: String,
     contract: ContractArgs,
-) -> Result<(), String> {
+    args: Option<serde_json::Value>,
+) -> Result<super::tool_exec::ToolResult, String> {
     let mut registry = state.lock().map_err(|e| e.to_string())?;
     registry
-        .tool_call(&contract.to_registry(), &tool_name)
+        .tool_call_with_args(
+            &contract.to_registry(),
+            &tool_name,
+            &args.unwrap_or_else(|| serde_json::json!({})),
+        )
         .map_err(|e| e.to_wire())
 }
 

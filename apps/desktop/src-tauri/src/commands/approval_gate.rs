@@ -407,6 +407,9 @@ pub struct ActivityEntry {
     pub decision: GateDecision,
     pub reason: String,
     pub result: String,
+    /// SHA-256 of the call args (never the args themselves).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_hash: Option<String>,
 }
 
 /// Retention bound for the activity log (P2-5, same bound as the
@@ -499,6 +502,7 @@ impl ActivityLog {
             decision,
             reason: reason.to_string(),
             result: result.to_string(),
+            args_hash: None,
         };
         self.next_seq += 1;
         self.entries.push(entry.clone());
@@ -509,6 +513,41 @@ impl ActivityLog {
             self.entries.remove(0);
         }
         entry
+    }
+
+    /// Record an execution outcome after the gate allowed a call.
+    pub fn record_execution(
+        &mut self,
+        actor: &str,
+        tool: &str,
+        tier: ApprovalTier,
+        ok: bool,
+        args_hash: &str,
+    ) {
+        let entry = ActivityEntry {
+            seq: self.next_seq,
+            timestamp: epoch_seconds_now(),
+            actor: actor.to_string(),
+            tool: tool.to_string(),
+            tier,
+            decision: GateDecision::Allow,
+            reason: if ok {
+                "executed".to_string()
+            } else {
+                "execution failed".to_string()
+            },
+            result: if ok {
+                "executed".to_string()
+            } else {
+                "execution-failed".to_string()
+            },
+            args_hash: Some(args_hash.to_string()),
+        };
+        self.next_seq += 1;
+        self.entries.push(entry);
+        if self.entries.len() > self.max_entries {
+            self.entries.remove(0);
+        }
     }
 
     pub fn entries(&self) -> Vec<ActivityEntry> {

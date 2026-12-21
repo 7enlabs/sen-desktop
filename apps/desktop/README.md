@@ -33,8 +33,9 @@ stream events flow through the handle subscribe, and close unsubscribes
 then aborts. Tauri is pinned 2.13.0 (`tauri = "=2.13.0"` in Cargo.toml;
 version 2 decided per Telegram message 4070); the remaining stub status
 is about missing UI, not about an undecided version or bundler. The tool
-permission gate is implemented (docs/approval-gate.md), but real tool
-execution is not wired: the backend returns `TOOL_EXECUTION_NOT_WIRED`.
+permission gate is implemented (docs/approval-gate.md), and option A
+read-only tool execution is wired; unwired tools return
+`TOOL_NOT_IMPLEMENTED`.
 Not yet proven in a real webview: no Rust toolchain on this box, so
 `tauri dev` / `tauri build` is not run here.
 

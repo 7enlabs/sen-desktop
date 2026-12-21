@@ -394,7 +394,7 @@ test("session-client wire keys are camelCase (regression: v0.1.0 missing require
     assert.ok(!("tool_name" in payload), "payload must not carry the Rust identifier tool_name: " + JSON.stringify(payload));
   }
   assert.deepEqual(Object.keys(seen[0] ?? {}).sort(), ["contract", "sessionId"]);
-  assert.deepEqual(Object.keys(seen[7] ?? {}).sort(), ["contract", "toolName"]);
+  assert.deepEqual(Object.keys(seen[7] ?? {}).sort(), ["args", "contract", "toolName"]);
 });
 
 // --- sen_session_end (T11, Q1-Q9) ---

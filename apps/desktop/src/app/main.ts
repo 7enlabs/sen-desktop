@@ -70,6 +70,7 @@ import {
   startTelegramLoop,
 } from "../chat/telegram.ts";
 import { startChatUI, type ChatUI } from "./chat-ui.ts";
+import { startToolPolicyPanel } from "./tool-policy-ui.ts";
 import { fetchBriefSource } from "../ipc/brief-client.ts";
 import { matchSkill } from "../ipc/skills-client.ts";
 import { delegateMcpTool } from "../ipc/mcp-delegate-client.ts";
@@ -278,6 +279,10 @@ async function bootChat(): Promise<void> {
   });
   chat.bind(app.sessionId);
   ui = startChatUI(root, chat);
+  const toolPolicyPanel = startToolPolicyPanel(root, () =>
+    makeContract("desktop", "tool policy settings"),
+  );
+  void toolPolicyPanel.refresh();
   ui.setSession(app.sessionId);
   ui.setRouterStatus("Model: đang kiểm tra…");
   void chat.refreshRouterStatus();

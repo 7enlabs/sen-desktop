@@ -11,7 +11,7 @@
 // approval_gate.rs + registry.rs (cargo test, run on the Leader VM —
 // cargo test in src-tauri needs gdk-3.0, not installed on this box),
 // and real tool execution is NOT RUN anywhere yet (the gate passing
-// still ends in TOOL_EXECUTION_NOT_WIRED on the backend).
+// still ends in TOOL_NOT_IMPLEMENTED on the backend).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -1006,14 +1006,13 @@ test("tools-client revoke: payload matches the Rust handler wire shape (CI P2-6)
 });
 
 test("tools-client call: flat toolName param matches the Rust handler (CI P2-6)", async () => {
-  assert.deepEqual(expectedFlatParams(rustToolsSource(), "sen_tool_call"), ["toolName"]);
+  assert.deepEqual(expectedFlatParams(rustToolsSource(), "sen_tool_call"), ["toolName", "args"]);
   const payload = await capturePayload(
     "sen_tool_call",
     undefined,
     () => callTool(contract(), "read_file"),
   );
-  assert.deepEqual(payload, { contract: contract(), toolName: "read_file" });
-  assert.ok(!("args" in payload), "call takes a flat toolName, so the payload must not carry an args key");
+  assert.deepEqual(payload, { contract: contract(), toolName: "read_file", args: {} });
   assert.ok(!("tool_name" in payload), "payload must use the Tauri v2 wire key toolName, not the Rust identifier tool_name");
 });
 
