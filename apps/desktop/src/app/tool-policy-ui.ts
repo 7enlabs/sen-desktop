@@ -15,6 +15,7 @@ export const AUTO_TOOL_NAMES = [
   "list_sessions",
   "search_files",
   "get_status",
+  "read_memory",
   "draft_message",
   "draft_email",
   "draft_post",

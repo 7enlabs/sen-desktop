@@ -47,7 +47,7 @@ test("tool policy get/set wire payloads match the Rust handlers", async () => {
 });
 
 test("settings panel only offers auto-tier tools", () => {
-  assert.equal(AUTO_TOOL_NAMES.length, 10);
+  assert.equal(AUTO_TOOL_NAMES.length, 11);
   for (const name of AUTO_TOOL_NAMES) {
     assert.ok(!name.startsWith("send_"), name);
     assert.ok(!name.startsWith("delete_"), name);

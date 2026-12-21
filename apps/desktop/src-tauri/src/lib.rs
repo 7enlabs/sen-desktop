@@ -93,6 +93,11 @@ pub fn run() {
                         *memory = Some(MemoryStore::new(dir.join("sen-memory")));
                     }
                 }
+                if let Some(state) = app.try_state::<Mutex<Registry>>() {
+                    if let Ok(mut registry) = state.lock() {
+                        registry.set_memory_root(Some(dir.join("sen-memory")));
+                    }
+                }
                 // The Telegram poll offset is durable state too: one
                 // number in sen-memory/telegram-offset, written before
                 // the in-memory offset moves, so a restart resumes

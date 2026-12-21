@@ -34,11 +34,11 @@
 // - Every command validates the full IPC action contract first (same
 //   required fields as apps/desktop/src/ipc/types.ts). A missing field
 //   means FAIL, never a silent default.
-// - Tool execution is NOT filled in here: the contract is validated,
-//   the 6-step gate order is asserted, and the P0-2 approval gate
-//   decides (auto / ask-first / never + default-deny policy), then
-//   the call fails loudly with TOOL_NOT_IMPLEMENTED when the gate
-//   passes, because the gate execute step itself is a later phase.
+// - Tool execution is wired for option A tools: the contract is
+//   validated, the 6-step gate order is asserted, the P0-2 approval
+//   gate decides (auto / ask-first / never + default-deny policy),
+//   and only then does the executor run; unwired tools fail loudly
+//   with TOOL_NOT_IMPLEMENTED.
 //   A gate refusal (APPROVAL_REQUIRED / APPROVAL_NEVER_DENIED /
 //   TOOL_POLICY_DENIED) fails before any execution is attempted.
 //   Every evaluation is recorded in the append-only activity log,
@@ -434,6 +434,7 @@ pub struct Registry {
     /// purpose: no tool runs until a rule allows it by name.
     tool_policy: ToolPolicy,
     tool_root: Option<PathBuf>,
+    memory_root: Option<PathBuf>,
     approvals: ApprovalStore,
     activity_log: ActivityLog,
     /// Test-only abort grace for bridges created after the call (R2B-07):
@@ -521,6 +522,7 @@ impl Registry {
             abort_grace_override: None,
             tool_policy: ToolPolicy::new(),
             tool_root: None,
+            memory_root: None,
             approvals: ApprovalStore::new(),
             activity_log: ActivityLog::new(),
         }
@@ -1418,6 +1420,10 @@ impl Registry {
         self.tool_root = root;
     }
 
+    pub fn set_memory_root(&mut self, root: Option<PathBuf>) {
+        self.memory_root = root;
+    }
+
     pub fn tool_root(&self) -> Option<PathBuf> {
         self.tool_root.clone()
     }
@@ -1477,9 +1483,9 @@ impl Registry {
     /// default-deny policy) and records the evaluation in the
     /// append-only activity log — allowed, refused, and
     /// awaiting-approval alike. A gate refusal fails here, before any
-    /// execution is attempted. When the gate passes, the call still
-    /// fails loudly with TOOL_NOT_IMPLEMENTED: the gate execute
-    /// step is a later phase, and no tool runs for real yet.
+    /// execution is attempted. When the gate passes, wired option A
+    /// tools execute; unwired tools fail loudly with
+    /// TOOL_NOT_IMPLEMENTED.
     pub fn tool_call(
         &mut self,
         contract: &ActionContract,
@@ -1526,7 +1532,15 @@ impl Registry {
                     root: self.tool_root.clone(),
                     drafts_dir: self.settings_dir.as_ref().map(|d| d.join("sen-drafts")),
                     session_ids: self.session_order.iter().cloned().collect(),
-                    memory: None,
+                    memory: self.memory_root.as_ref().map(|root| {
+                        let snap = super::memory_store::MemoryStore::new(root.clone()).read();
+                        serde_json::json!({
+                            "memory": snap.memory,
+                            "user": snap.user,
+                            "soul": snap.soul,
+                            "today": snap.today,
+                        })
+                    }),
                 };
                 let hash = super::tool_exec::args_hash(args);
                 let outcome = super::tool_exec::execute(tool_name, args, &ctx);
@@ -2756,13 +2770,13 @@ i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done"#;
 
     // P0-2 approval gate, through Registry::tool_call:
     // - an auto tool with an explicit allow rule passes the gate and
-    //   then fails only because execution is not wired yet;
+    //   executes; without a configured tool root it fails typed;
     // - the same tool without a rule is refused by default-deny;
     // - an ask-first tool waits for approval, then passes the gate;
     // - a never-tier tool is refused even with a rule and an approval;
     // - every evaluation lands in the append-only activity log.
     #[test]
-    fn tool_call_auto_allowed_passes_gate_but_execution_not_wired() {
+    fn tool_call_auto_allowed_passes_gate_and_executes() {
         let mut reg = Registry::new();
         reg.allow_tool("read_file");
         let err = reg.tool_call(&contract(), "read_file").unwrap_err();
@@ -2775,6 +2789,29 @@ i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done"#;
         assert_eq!(entries[0].tool, "read_file");
         assert_eq!(entries[0].decision, GateDecision::Allow);
         assert_eq!(entries[0].result, "allowed");
+    }
+
+    #[test]
+    fn tool_call_read_memory_executes_when_memory_root_set() {
+        let dir = std::env::temp_dir().join(format!("sen-read-memory-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("MEMORY.md"), "- fact one\n").unwrap();
+        let mut reg = Registry::new();
+        reg.allow_tool("read_memory");
+        reg.set_memory_root(Some(dir.clone()));
+        let out = reg.tool_call(&contract(), "read_memory").unwrap();
+        assert_eq!(out.output["memory"][0], "fact one");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tool_call_search_web_stays_not_implemented_without_provider() {
+        // search_web has no configured search provider in option A;
+        // it must fail typed, never fake results.
+        let mut reg = Registry::new();
+        reg.allow_tool("search_web");
+        let err = reg.tool_call(&contract(), "search_web").unwrap_err();
+        assert_eq!(err.code, super::super::tool_exec::ERR_TOOL_NOT_IMPLEMENTED);
     }
 
     #[test]
