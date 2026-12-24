@@ -20,6 +20,7 @@ pub mod brief_sources;
 pub mod cli_bin;
 pub mod cli_settings;
 pub mod cli_spawn;
+pub mod embed_run;
 pub mod events;
 pub mod mcp;
 pub mod mcp_delegate;
