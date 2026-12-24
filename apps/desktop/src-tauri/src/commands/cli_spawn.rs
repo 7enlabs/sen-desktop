@@ -333,7 +333,7 @@ pub struct CliBridge {
 }
 
 /// Clears turn_in_flight when the turn ends on any path.
-struct TurnGuard<'a> {
+pub(crate) struct TurnGuard<'a> {
     bridge: &'a CliBridge,
 }
 impl<'a> Drop for TurnGuard<'a> {
@@ -419,6 +419,30 @@ impl CliBridge {
         self
     }
 
+    /// Claim the one-turn-at-a-time slot for the embedded path,
+    /// same refusals as the subprocess loop (in-flight, aborted).
+    pub(crate) fn claim_turn(&self) -> Result<TurnGuard<'_>, BridgeError> {
+        let mut state = self.state.lock().map_err(|_| {
+            BridgeError::new(ERR_CLI_SPAWN_FAILED, "Bridge state lock poisoned, FAIL")
+        })?;
+        if state.turn_in_flight {
+            return Err(BridgeError::new(
+                ERR_CLI_TURN_IN_PROGRESS,
+                "Turn already in progress: one run at a time per bridge session.",
+            ));
+        }
+        if state.aborted {
+            return Err(BridgeError::new(
+                ERR_CLI_TURN_ABORTED,
+                "Turn aborted before it started.",
+            ));
+        }
+        state.turn_in_flight = true;
+        state.aborted = false;
+        drop(state);
+        Ok(TurnGuard { bridge: self })
+    }
+
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
@@ -497,6 +521,27 @@ impl CliBridge {
         timeout: Duration,
         emit: &mut dyn FnMut(SenEvent),
     ) -> Result<TurnResult, BridgeError> {
+        // Embed seam step 3 (#659): both switches on (feature +
+        // SEN_DESKTOP_EMBEDDED=1) run the turn in-process; every
+        // other combination is exactly the subprocess path below.
+        if super::embed_run::current_run_path() == super::embed_run::RunPath::Embedded {
+            if text.trim().is_empty() {
+                return Err(BridgeError::new(
+                    ERR_CLI_EMPTY_TEXT,
+                    "No prompt text provided: refusing to run an embedded turn with an empty prompt.",
+                ));
+            }
+            let _guard = self.claim_turn()?;
+            return super::embed_run::run_embedded_turn(
+                &self.session_id,
+                &self.model,
+                self.base_url.as_deref(),
+                kind,
+                text,
+                timeout.min(self.turn_timeout),
+                emit,
+            );
+        }
         self.run_turn_with_argv(
             kind,
             text,
