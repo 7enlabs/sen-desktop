@@ -23,6 +23,7 @@ pub mod cli_spawn;
 pub mod events;
 pub mod mcp;
 pub mod mcp_delegate;
+pub mod mcp_server;
 pub mod memory;
 pub mod memory_store;
 pub mod model_router;

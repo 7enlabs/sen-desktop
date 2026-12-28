@@ -73,6 +73,11 @@ pub const AUTO_TOOLS: &[&str] = &[
     "draft_email",
     "draft_post",
     "draft_note",
+    // Sen MCP server surface: metadata reads only.
+    "sen_list_skills",
+    "sen_match_skill",
+    "sen_gate_tiers",
+    "sen_activity_log",
 ];
 
 /// Tier 2: send, buy, sign, delete. Needs an explicit approval for

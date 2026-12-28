@@ -42,6 +42,15 @@ use tauri::Manager;
 //   config dir's `skills/` folder (SEN_SKILLS_ROOT overrides);
 //   None until then, and the skills commands fail loudly.
 pub fn run() {
+    // Headless MCP server mode: `sen-desktop --mcp-server` speaks MCP over
+    // stdio and never starts the GUI or Tauri.
+    if commands::mcp_server::wants_mcp_server(&std::env::args().collect::<Vec<_>>()) {
+        if let Err(e) = commands::mcp_server::serve_stdio() {
+            eprintln!("mcp server error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
         .manage(Mutex::new(Registry::new()))
         .manage(Mutex::new(None::<MemoryStore>))
