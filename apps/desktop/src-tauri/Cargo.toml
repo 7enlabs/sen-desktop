@@ -36,5 +36,20 @@ sha2 = "0.11"
 # coexist, which cargo allows).
 reqwest = { version = "0.12", features = ["blocking", "json", "rustls-tls"] }
 
+# Embedded zencore seam (embed plan step 3, issue zencore#659): optional,
+# pinned to the same zencore rev zen-desktop pins (40827a4). Default
+# build is unchanged: subprocess CLI bridge. The embedded path also
+# needs SEN_DESKTOP_EMBEDDED=1 at runtime.
+zen-core = { git = "ssh://git@github.com/7enlabs/zencore.git", rev = "40827a42864bc1c47ceaeab61e4ca2c6e5e5cf5e", optional = true }
+zen-agent = { git = "ssh://git@github.com/7enlabs/zencore.git", rev = "40827a42864bc1c47ceaeab61e4ca2c6e5e5cf5e", optional = true }
+zen-tools = { git = "ssh://git@github.com/7enlabs/zencore.git", rev = "40827a42864bc1c47ceaeab61e4ca2c6e5e5cf5e", optional = true }
+async-trait = { version = "0.1", optional = true }
+anyhow = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
+
 [build-dependencies]
 tauri-build = "2"
+
+[features]
+default = []
+embedded = ["dep:zen-core", "dep:zen-agent", "dep:zen-tools", "dep:async-trait", "dep:anyhow", "dep:tokio"]
