@@ -6,8 +6,8 @@
 //! approval gate (`commands::approval_gate`) before anything runs:
 //!
 //!   never-tier    -> DENIED (no approval path)
-//!   not in policy -> DENIED (default-deny; policy from SEN_MCP_ALLOW or
-//!                    `<config>/mcp-policy.json`)
+//!   not in policy -> DENIED (default-deny; policy only from
+//!                    `<real home>/.config/sen-desktop/mcp-policy.json`)
 //!   ask-first     -> APPROVAL_REQUIRED until a live, single-use grant exists
 //!                    for this session + tool + idempotency key
 //!   auto          -> allowed once the policy names it
@@ -44,21 +44,45 @@ pub struct McpState {
     pub skills_root: Option<PathBuf>,
 }
 
+fn config_dir_for(home: &str) -> PathBuf {
+    PathBuf::from(home).join(".config").join("sen-desktop")
+}
+
+/// The home comes from the passwd entry of the effective user, never
+/// from the environment. HOME, XDG_CONFIG_HOME and SEN_CONFIG_DIR are
+/// all writable by whoever spawns this process, and an env var must
+/// never choose where approvals are read from.
+#[cfg(unix)]
 fn config_dir() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("SEN_CONFIG_DIR") {
-        if !d.trim().is_empty() {
-            return Some(PathBuf::from(d));
-        }
+    use std::ffi::CStr;
+    let mut buf = vec![0u8; 4096];
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            &mut pwd,
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
+        return None;
     }
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".config"))
-        })?;
-    Some(base.join("sen-desktop"))
+    let home = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_str().ok()?;
+    if home.trim().is_empty() {
+        return None;
+    }
+    Some(config_dir_for(home))
+}
+
+/// ponytail: no known-folder lookup on Windows yet, so approvals stay
+/// fail-closed there instead of trusting USERPROFILE. Add
+/// SHGetKnownFolderPath when Sen ships on Windows.
+#[cfg(not(unix))]
+fn config_dir() -> Option<PathBuf> {
+    None
 }
 
 impl McpState {
@@ -74,14 +98,6 @@ impl McpState {
                             }
                         }
                     }
-                }
-            }
-        }
-        if let Ok(raw) = std::env::var("SEN_MCP_ALLOW") {
-            for name in raw.split(',') {
-                let n = name.trim();
-                if !n.is_empty() {
-                    policy.allow_tool(n);
                 }
             }
         }
@@ -368,6 +384,41 @@ pub fn wants_mcp_server(args: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_dir_path_is_fixed() {
+        assert_eq!(
+            config_dir_for("/home/alice"),
+            PathBuf::from("/home/alice/.config/sen-desktop")
+        );
+    }
+
+    /// A process that spawns the MCP server can set HOME,
+    /// XDG_CONFIG_HOME and SEN_CONFIG_DIR to anything. None of them may
+    /// move the dir the approvals are read from.
+    #[test]
+    fn config_dir_ignores_env_override() {
+        let before = config_dir();
+        let saved: Vec<(&str, Option<String>)> = ["HOME", "XDG_CONFIG_HOME", "SEN_CONFIG_DIR"]
+            .iter()
+            .map(|k| (*k, std::env::var(k).ok()))
+            .collect();
+        for k in ["HOME", "XDG_CONFIG_HOME", "SEN_CONFIG_DIR"] {
+            std::env::set_var(k, "/tmp/attacker-controlled");
+        }
+        let after = config_dir();
+        for (k, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        assert_eq!(before, after, "env vars must not move the config dir");
+        assert!(!after
+            .as_ref()
+            .map(|d| d.to_string_lossy().contains("attacker-controlled"))
+            .unwrap_or(false));
+    }
 
     fn state_allowing(tools: &[&str]) -> McpState {
         let mut policy = ToolPolicy::new();
